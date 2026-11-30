@@ -374,12 +374,21 @@ class Syncer:
 
     @classmethod
     def _download_base(cls, info: dict[str, Any], song_id: int) -> str:
-        name = str(info.get("name") or "").strip()
-        if Path(name).suffix.lower() in cls._DOWNLOAD_SUFFIXES:
-            name = Path(name).stem
+        """云盘条目的展示名已经是完整文件名时直接沿用，避免重复拼歌手。
+
+        云盘列表的 name 可能是标题，也可能是原始文件名（例如
+        “肖倾月 - 做恋人还是朋友.mp3”）。后者再拼一次 artist 就会得到
+        “肖倾月 - 肖倾月 - 做恋人还是朋友.mp3”。
+        """
+        raw = str(info.get("name") or "").strip()
+        has_extension = Path(raw).suffix.lower() in cls._DOWNLOAD_SUFFIXES
+        name = Path(raw).stem if has_extension else raw
         artist = str(info.get("artist") or "").strip()
-        base = sanitize_filename(f"{artist} - {name}" if artist and name else name)
-        return base or f"云盘歌曲-{song_id}"
+        if not name:
+            return f"云盘歌曲-{song_id}"
+        if not has_extension and " - " not in name and artist:
+            name = f"{artist} - {name}"
+        return sanitize_filename(name) or f"云盘歌曲-{song_id}"
 
     @classmethod
     def _download_existing(

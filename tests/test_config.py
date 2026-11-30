@@ -241,7 +241,7 @@ def test_download_dir_defaults_and_overrides(tmp_path: Path) -> None:
         )
 
 
-def test_scan_exclude_dirs_includes_nested_download_dir(tmp_path: Path) -> None:
+def test_scan_exclude_dirs_keeps_nested_download_dir_scanned(tmp_path: Path) -> None:
     music = tmp_path / "music"
     music.mkdir()
     nested = music / "downloads"
@@ -252,12 +252,9 @@ def test_scan_exclude_dirs_includes_nested_download_dir(tmp_path: Path) -> None:
         download_missing=True,
         download_dir=nested,
     )
-    assert nested in config.scan_exclude_dirs
-
-    config.download_missing = False
+    # 下载目录可能正是用户的音乐库；自动排除会让本地歌曲扫描不到，
+    # 被误判为云端独有后重复下载。
     assert nested not in config.scan_exclude_dirs
 
-    outside = tmp_path / "other-downloads"
-    config.download_missing = True
-    config.download_dir = outside
-    assert outside not in config.scan_exclude_dirs
+    config.exclude_dirs = [nested]
+    assert nested in config.scan_exclude_dirs

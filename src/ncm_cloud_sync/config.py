@@ -144,24 +144,26 @@ class Config:
 
     @property
     def scan_exclude_dirs(self) -> tuple[Path, ...]:
-        """扫描时真正跳过的目录：用户排除目录、音乐目录内的归档和下载目录。"""
+        """扫描时真正跳过的目录：用户排除目录 + 音乐目录内的归档目录。
+
+        下载目录不自动排除：它可能正是用户的音乐库，排除后会导致本地
+        已有歌曲不被扫描、被误判为云端独有并重复下载。已下载文件由
+        state 记录为 uploaded，扫描到也不会重复上传。
+        """
         result = list(self.exclude_dirs)
-        targets: list[Path] = []
-        if self.post_sync_action == "move" and self.move_target is not None:
-            targets.append(self.move_target)
-        if self.download_missing and self.download_dir is not None:
-            targets.append(self.download_dir)
-        for target in targets:
-            if any(target == root for root in self.music_dirs):
+        target = self.move_target
+        if self.post_sync_action != "move" or target is None:
+            return tuple(result)
+        if any(target == root for root in self.music_dirs):
+            return tuple(result)
+        for root in self.music_dirs:
+            try:
+                target.relative_to(root)
+            except ValueError:
                 continue
-            for root in self.music_dirs:
-                try:
-                    target.relative_to(root)
-                except ValueError:
-                    continue
-                if target not in result:
-                    result.append(target)
-                break
+            if target not in result:
+                result.append(target)
+            break
         return tuple(result)
 
     def ensure_data_dir(self) -> None:

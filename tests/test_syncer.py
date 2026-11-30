@@ -1064,3 +1064,66 @@ def test_download_missing_accepts_existing_numbered_copy(tmp_path: Path) -> None
     assert stats.download_skipped == 1
     assert sorted(path.name for path in downloads.iterdir()) == ["周杰伦 - 晴天 (1).mp3"]
     assert client.direct_info_calls == []
+
+
+def test_download_missing_keeps_full_cloud_filename(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    payload = b"full-name-bytes"
+    md5 = hashlib.md5(payload).hexdigest()
+    config = make_config(tmp_path, music)
+    config.download_missing = True
+    client = FakeClient(
+        cloud_index={
+            md5: {
+                "song_id": 8,
+                "name": "肖倾月 - 做恋人还是朋友.mp3",
+                "artist": "肖倾月",
+                "size": len(payload),
+            }
+        },
+        download_payload=payload,
+    )
+    with StateStore(config.db_path) as state:
+        stats = Syncer(config, client, state).run_once()
+        target = music / "肖倾月 - 做恋人还是朋友.mp3"
+        assert target.read_bytes() == payload
+
+    assert stats.downloaded == 1
+    assert sorted(path.name for path in music.iterdir()) == ["肖倾月 - 做恋人还是朋友.mp3"]
+
+
+def test_download_missing_scans_nested_download_dir_and_skips_local_copy(
+    tmp_path: Path,
+) -> None:
+    music = tmp_path / "music"
+    downloads = music / "网易云音乐"
+    downloads.mkdir(parents=True)
+    payload = b"nested-local-bytes"
+    md5 = hashlib.md5(payload).hexdigest()
+    original = downloads / "肖倾月 - 做恋人还是朋友.mp3"
+    original.write_bytes(payload)
+    config = make_config(tmp_path, music)
+    config.download_missing = True
+    config.download_dir = downloads
+    client = FakeClient(
+        cloud_index={
+            md5: {
+                "song_id": 8,
+                "name": "肖倾月 - 做恋人还是朋友.mp3",
+                "artist": "肖倾月",
+                "size": len(payload),
+            }
+        },
+        download_payload=b"should-not-download",
+    )
+    with StateStore(config.db_path) as state:
+        stats = Syncer(config, client, state).run_once()
+
+    assert stats.downloaded == 0
+    assert stats.download_skipped == 0
+    assert sorted(path.name for path in downloads.iterdir()) == [
+        "肖倾月 - 做恋人还是朋友.mp3"
+    ]
+    assert client.direct_info_calls == []
+    assert client.download_calls == []
