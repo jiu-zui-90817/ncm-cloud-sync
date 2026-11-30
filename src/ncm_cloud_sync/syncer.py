@@ -9,12 +9,13 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from .client import CloudClient, UploadResult
 from .config import Config
 from .errors import AuthError, NcmSyncError, NosUnavailableError, RateLimitError
 from .hashing import file_md5
-from .metadata import find_lyric_sidecar, lyric_target
+from .metadata import find_lyric_sidecar, lyric_target, sanitize_filename
 from .metadata_fill import fill_metadata
 from .scanner import AudioFile, path_is_excluded, scan_with_report
 from .signin import maybe_daily_signin
@@ -70,7 +71,10 @@ class SyncStats:
     metadata_skipped: int = 0
     metadata_not_found: int = 0
     metadata_failed: int = 0
+    downloaded: int = 0
+    download_failed: int = 0
     bytes_uploaded: int = 0
+    bytes_downloaded: int = 0
     capacity_total: int = 0
     capacity_used: int = 0
     capacity_free: int = 0
@@ -161,7 +165,19 @@ class SyncStats:
                 if self.metadata_checked
                 else ""
             )
-            + f"，上传 {self.bytes_uploaded / 1024 / 1024:.1f} MB，"
+            + (
+                f"，下载云端 {self.downloaded} 首"
+                + (f"（失败 {self.download_failed}）" if self.download_failed else "")
+                if self.downloaded or self.download_failed
+                else ""
+            )
+            + f"，上传 {self.bytes_uploaded / 1024 / 1024:.1f} MB"
+            + (
+                f"，下载 {self.bytes_downloaded / 1024 / 1024:.1f} MB"
+                if self.bytes_downloaded
+                else ""
+            )
+            + "，"
             f"耗时 {self.duration:.1f}s"
             + (
                 f"；已终止，剩余 {self.deferred} 首待下次"
@@ -199,6 +215,8 @@ class Syncer:
         self.stop_event = stop_event
         self.pause_event = pause_event
         self._cloud_md5: dict[str, int] = {}
+        self._cloud_info: dict[str, dict[str, Any]] = {}
+        self._local_md5: dict[str, str] = {}
         self._items: list[dict[str, Any]] = []
         self.mode = "scan" if scan_only else "sync"
 
@@ -306,12 +324,25 @@ class Syncer:
     def _load_cloud(self, stats: SyncStats) -> None:
         """读取云盘列表；失败是硬错误，不能当作空云盘继续上传。"""
         self._cloud_md5 = {}
-        loader = getattr(self.client, "cloud_song_md5_map", None)
-        if not callable(loader):
-            raise NcmSyncError("客户端不支持读取云盘列表")
+        self._cloud_info = {}
         try:
-            raw = dict(loader() or {})
-            self._cloud_md5 = {str(key).lower(): value for key, value in raw.items()}
+            if self.config.download_missing and callable(
+                getattr(self.client, "cloud_song_index", None)
+            ):
+                # 反向同步需要歌名/歌手等信息，一次拉全量索引，避免再请求一遍。
+                self._cloud_info = self._cloud_index()
+                self._cloud_md5 = {
+                    md5: int(info.get("song_id") or 0)
+                    for md5, info in self._cloud_info.items()
+                }
+            else:
+                loader = getattr(self.client, "cloud_song_md5_map", None)
+                if not callable(loader):
+                    raise NcmSyncError("客户端不支持读取云盘列表")
+                raw = dict(loader() or {})
+                self._cloud_md5 = {
+                    str(key).lower(): value for key, value in raw.items()
+                }
         except Exception as exc:
             raise NcmSyncError(f"读取云盘列表失败：{exc}") from exc
         stats.cloud_songs = int(
@@ -323,6 +354,130 @@ class Syncer:
             len(self._cloud_md5),
         )
         self._load_capacity(stats)
+
+    _DOWNLOAD_SUFFIXES = (".mp3", ".flac", ".m4a", ".ape", ".wav", ".ogg")
+
+    @classmethod
+    def _download_extension(cls, info: dict[str, Any], url: str) -> str:
+        raw = str(info.get("type") or "").strip().lower().lstrip(".")
+        suffix = "." + raw if raw else ""
+        if suffix not in cls._DOWNLOAD_SUFFIXES:
+            suffix = Path(urlparse(url).path).suffix.lower()
+        return suffix if suffix in cls._DOWNLOAD_SUFFIXES else ".mp3"
+
+    @classmethod
+    def _download_target(
+        cls, root: Path, info: dict[str, Any], suffix: str, song_id: int
+    ) -> Path:
+        name = str(info.get("name") or "").strip()
+        if Path(name).suffix.lower() in cls._DOWNLOAD_SUFFIXES:
+            name = Path(name).stem
+        artist = str(info.get("artist") or "").strip()
+        base = sanitize_filename(f"{artist} - {name}" if artist and name else name)
+        if not base:
+            base = f"云盘歌曲-{song_id}"
+        candidate = root / f"{base}{suffix}"
+        if not candidate.exists():
+            return candidate
+        for index in range(1, 10000):
+            candidate = root / f"{base} ({index}){suffix}"
+            if not candidate.exists():
+                return candidate
+        raise OSError(f"下载目录中同名文件过多: {base}{suffix}")
+
+    def _download_missing(self, stats: SyncStats) -> None:
+        """把云端独有（本地 MD5 不存在）的歌曲下载回第一个音乐目录。"""
+        if not self.config.download_missing or not self._cloud_info:
+            return
+        pending = [
+            (md5, info)
+            for md5, info in self._cloud_info.items()
+            if md5 and md5 not in self._local_md5
+        ]
+        if not pending:
+            return
+        root = self.config.music_dirs[0]
+        logger.info("开始下载云端独有歌曲：%d 首 -> %s", len(pending), root)
+        for md5, info in pending:
+            if self._stopped():
+                stats.stopped = True
+                break
+            if self._paused():
+                stats.paused = True
+                break
+            song_id = int(info.get("song_id") or 0)
+            name = str(info.get("name") or f"songId={song_id}")
+            if song_id <= 0:
+                stats.download_failed += 1
+                self._record(
+                    "download_failed",
+                    name=name[:500],
+                    detail="云盘歌曲缺少 songId，无法获取下载地址",
+                )
+                continue
+            try:
+                detail = self.client.song_download_info(song_id)
+                url = str(detail.get("url") or "")
+                suffix = self._download_extension(detail, url)
+                target = self._download_target(root, info, suffix, song_id)
+                self._notify(
+                    "downloading",
+                    {"name": name, "song_id": song_id, "target": str(target)},
+                )
+                self.client.download_file(url, target)
+                actual = file_md5(target)
+                if actual != md5:
+                    target.unlink(missing_ok=True)
+                    raise NcmSyncError(
+                        f"下载内容 MD5 不一致（期望 {md5}，实际 {actual}）"
+                    )
+                changed = target.stat()
+                self.state.mark_seen(target, changed.st_size, changed.st_mtime_ns)
+                self.state.set_md5(target, md5)
+                self.state.mark_uploaded(
+                    target,
+                    song_id=song_id,
+                    cloud_name=target.name,
+                )
+                self._local_md5[md5] = str(target)
+                stats.downloaded += 1
+                stats.bytes_downloaded += changed.st_size
+                self._record(
+                    "downloaded",
+                    path=target,
+                    name=target.name,
+                    size=changed.st_size,
+                    detail=f"从云盘下载（songId={song_id}）",
+                )
+                self._notify(
+                    "downloaded",
+                    {
+                        "path": str(target),
+                        "song_id": song_id,
+                        "size": changed.st_size,
+                    },
+                )
+                logger.info(
+                    "已下载云端歌曲: %s -> %s（%.1f MB）",
+                    name,
+                    target,
+                    changed.st_size / 1024 / 1024,
+                )
+            except AuthError:
+                raise
+            except RateLimitError as exc:
+                stats.paused = True
+                stats.error = f"下载云端歌曲时触发限流：{exc}"
+                logger.warning("下载云端歌曲触发限流，已暂停: %s", exc)
+                break
+            except Exception as exc:
+                stats.download_failed += 1
+                self._record(
+                    "download_failed",
+                    name=name[:500],
+                    detail=str(exc) or exc.__class__.__name__,
+                )
+                logger.warning("下载云端歌曲失败: %s（%s）", name, exc)
 
     def _load_capacity(self, stats: SyncStats) -> None:
         """记录云盘容量；接口未返回容量时保持未知，不能误判为空间不足。"""
@@ -545,6 +700,13 @@ class Syncer:
                         self.state.mark_failed(audio.path, str(exc))
                     except Exception:
                         logger.exception("写入失败状态时出错: %s", audio.path)
+            if (
+                self.config.download_missing
+                and not stats.stopped
+                and not stats.paused
+                and (self.limit is None or stats.processed >= len(files))
+            ):
+                self._download_missing(stats)
             if self.config.check_missing:
                 self._check_missing(known, stats)
         except AuthError as exc:
@@ -614,6 +776,7 @@ class Syncer:
             # 只有该 MD5 仍在云盘列表里时才能安全地跳过；否则必须重新核对，
             # 不然仅扫描会一直显示待上传，而普通同步永远走 up_to_date 分支。
             if record_md5 and record_md5 in self._cloud_md5:
+                self._local_md5.setdefault(record_md5, str(audio.path))
                 stats.up_to_date += 1
                 # 同步后处理只针对本次真正上传或补建的文件；已存在/未变更
                 # 的文件不能被删除或移动，否则开启 delete 会误删整个音乐库。
@@ -662,6 +825,7 @@ class Syncer:
             else None
         )
         md5 = cached or file_md5(audio.path)
+        self._local_md5.setdefault(md5, str(audio.path))
         if md5 != cached:
             self.state.set_md5(audio.path, md5)
 

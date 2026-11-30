@@ -8,7 +8,9 @@ check / token alloc / NOS / info / pub 五个步骤的返回。
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import os
 import secrets
 import string
 import threading
@@ -920,6 +922,94 @@ class CloudClient:
 
     def cloud_md5_set(self) -> set[str]:
         return set(self.cloud_song_md5_map())
+
+    def song_download_info(self, song_id: int, level: str = "standard") -> dict[str, Any]:
+        """获取云盘歌曲的播放/下载地址。
+
+        优先使用 v1 接口；旧接口作为兜底。返回 url 为空通常表示当前账号
+        没有该歌曲的播放权限（版权/付费/云盘文件异常），由调用方报错。
+        """
+        sid = _as_int(song_id, 0)
+        if sid <= 0:
+            raise ApiError("歌曲 ID 无效")
+        attempts = (
+            (
+                "/weapi/song/enhance/player/url/v1",
+                {
+                    "ids": json.dumps([sid]),
+                    "level": level,
+                    "encodeType": "flac",
+                },
+            ),
+            (
+                "/weapi/song/enhance/player/url",
+                {"ids": json.dumps([sid]), "br": 999000},
+            ),
+        )
+        last_message = "无法获取下载地址"
+        for path, payload in attempts:
+            body = self._weapi(path, payload, check=False)
+            code = _as_int(body.get("code"), -1)
+            if code in AUTH_ERROR_CODES:
+                raise AuthError(
+                    f"登录状态无效（code={body.get('code')}），请重新登录或更新 MUSIC_U"
+                )
+            if code in {405, 429}:
+                raise RateLimitError(
+                    str(body.get("msg") or body.get("message") or "操作频繁"),
+                    code=code,
+                    url=BASE_URL + path,
+                )
+            if code != 200:
+                last_message = str(
+                    body.get("msg") or body.get("message") or "获取下载地址失败"
+                )
+                continue
+            data = body.get("data") or []
+            if not isinstance(data, list) or not data:
+                continue
+            item = data[0] if isinstance(data[0], dict) else {}
+            url = str(item.get("url") or "").strip()
+            if not url:
+                last_message = str(item.get("msg") or "歌曲没有可用的下载地址")
+                continue
+            return {
+                "url": url,
+                "type": str(item.get("type") or "").strip().lower(),
+                "size": _as_int(item.get("size"), 0),
+                "md5": str(item.get("md5") or "").strip().lower(),
+                "br": _as_int(item.get("br"), 0),
+                "level": str(item.get("level") or level),
+            }
+        raise ApiError(last_message)
+
+    def download_file(self, url: str, target: Path) -> int:
+        """把 URL 流式写入 target；先写 .part，成功后再原子替换。"""
+        target = Path(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_name(target.name + ".part")
+        total = 0
+        try:
+            with self._http.stream("GET", url, headers=self._headers()) as response:
+                if response.status_code >= 400:
+                    raise UploadError(
+                        f"下载失败：HTTP {response.status_code}（{url}）"
+                    )
+                with part.open("wb") as fh:
+                    for chunk in response.iter_bytes(1024 * 1024):
+                        if chunk:
+                            fh.write(chunk)
+                            total += len(chunk)
+            if total <= 0:
+                raise UploadError(f"下载失败：服务器返回空文件（{url}）")
+            os.replace(part, target)
+            return total
+        finally:
+            if part.exists():
+                try:
+                    part.unlink()
+                except OSError:
+                    logger.warning("清理下载临时文件失败: %s", part)
 
     # -- 上传流程 ---------------------------------------------------------
     def check_upload(self, md5: str, size: int, ext: str) -> dict[str, Any]:

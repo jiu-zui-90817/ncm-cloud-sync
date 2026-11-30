@@ -14,7 +14,13 @@ from Crypto.Cipher import AES
 import ncm_cloud_sync.client as client_module
 from ncm_cloud_sync.crypto import EAPI_KEY
 from ncm_cloud_sync.client import CloudClient, NOS_BUCKET, parse_nos_host
-from ncm_cloud_sync.errors import ApiError, AuthError, NosUnavailableError, RateLimitError
+from ncm_cloud_sync.errors import (
+    ApiError,
+    AuthError,
+    NosUnavailableError,
+    RateLimitError,
+    UploadError,
+)
 
 
 def make_client(**kwargs) -> CloudClient:
@@ -896,3 +902,105 @@ def test_search_songs_includes_original_song_metadata() -> None:
             "origin": True,
         },
     ]
+
+
+def test_song_download_info_uses_v1_and_parses(monkeypatch: Any) -> None:
+    client = make_client()
+    calls: list[tuple[str, dict[str, Any] | None, bool]] = []
+
+    def fake_weapi(path: str, payload=None, *, check=True):
+        calls.append((path, payload, check))
+        return {
+            "code": 200,
+            "data": [
+                {
+                    "url": "https://cdn.example.test/song.flac",
+                    "type": "flac",
+                    "size": 1234,
+                    "md5": "ABCDEF",
+                    "br": 999000,
+                    "level": "lossless",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(client, "_weapi", fake_weapi)
+    result = client.song_download_info(186016)
+
+    assert calls == [
+        (
+            "/weapi/song/enhance/player/url/v1",
+            {"ids": "[186016]", "level": "standard", "encodeType": "flac"},
+            False,
+        )
+    ]
+    assert result == {
+        "url": "https://cdn.example.test/song.flac",
+        "type": "flac",
+        "size": 1234,
+        "md5": "abcdef",
+        "br": 999000,
+        "level": "lossless",
+    }
+
+
+def test_song_download_info_falls_back_to_legacy_endpoint(monkeypatch: Any) -> None:
+    client = make_client()
+    calls: list[str] = []
+
+    def fake_weapi(path: str, payload=None, *, check=True):
+        calls.append(path)
+        if path.endswith("/url/v1"):
+            return {"code": 200, "data": [{"url": ""}]}
+        return {"code": 200, "data": [{"url": "https://cdn.example.test/a.mp3", "type": "mp3"}]}
+
+    monkeypatch.setattr(client, "_weapi", fake_weapi)
+    result = client.song_download_info(7)
+
+    assert calls == [
+        "/weapi/song/enhance/player/url/v1",
+        "/weapi/song/enhance/player/url",
+    ]
+    assert result["url"].endswith("/a.mp3")
+
+
+def test_song_download_info_raises_when_no_url(monkeypatch: Any) -> None:
+    client = make_client()
+    monkeypatch.setattr(
+        client,
+        "_weapi",
+        lambda *args, **kwargs: {"code": 200, "data": [{"url": "", "msg": "无版权"}]},
+    )
+    with pytest.raises(ApiError, match="无版权"):
+        client.song_download_info(7)
+
+
+def test_download_file_streams_to_target(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://cdn.example.test/a.mp3"
+        return httpx.Response(200, content=b"audio-bytes")
+
+    client = CloudClient(
+        {}, transport=httpx.MockTransport(handler), retries=0, rate_limit=0
+    )
+    target = tmp_path / "nested" / "a.mp3"
+    written = client.download_file("https://cdn.example.test/a.mp3", target)
+
+    assert written == len(b"audio-bytes")
+    assert target.read_bytes() == b"audio-bytes"
+    assert not target.with_name(target.name + ".part").exists()
+
+
+def test_download_file_cleans_partial_on_http_error(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, content=b"missing")
+
+    client = CloudClient(
+        {}, transport=httpx.MockTransport(handler), retries=0, rate_limit=0
+    )
+    target = tmp_path / "a.mp3"
+    with pytest.raises(UploadError, match="HTTP 404"):
+        client.download_file("https://cdn.example.test/a.mp3", target)
+
+    assert not target.exists()
+    assert not target.with_name(target.name + ".part").exists()

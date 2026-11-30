@@ -115,6 +115,7 @@ class Config:
     move_target: Path | None = None
     check_missing: bool = True
     metadata_fill: bool = True
+    download_missing: bool = False
     daily_signin: bool = False
     signin_window_start: str = "08:00"
     signin_window_end: str = "23:00"
@@ -187,6 +188,7 @@ class Config:
             "move_target": str(self.move_target) if self.move_target else None,
             "check_missing": self.check_missing,
             "metadata_fill": self.metadata_fill,
+            "download_missing": self.download_missing,
             "daily_signin": self.daily_signin,
             "signin_window_start": self.signin_window_start,
             "signin_window_end": self.signin_window_end,
@@ -255,6 +257,8 @@ class Config:
             values["check_missing"] = parse_bool(raw["check_missing"], True)
         if "metadata_fill" in raw:
             values["metadata_fill"] = parse_bool(raw["metadata_fill"], True)
+        if "download_missing" in raw:
+            values["download_missing"] = parse_bool(raw["download_missing"], False)
         if "daily_signin" in raw:
             values["daily_signin"] = parse_bool(raw["daily_signin"], False)
         for key in ("signin_window_start", "signin_window_end"):
@@ -388,6 +392,9 @@ class Config:
         metadata_fill = text("NCM_CLOUD_SYNC_METADATA_FILL")
         if metadata_fill is not None:
             values["metadata_fill"] = parse_bool(metadata_fill, True)
+        download_missing = text("NCM_CLOUD_SYNC_DOWNLOAD_MISSING")
+        if download_missing is not None:
+            values["download_missing"] = parse_bool(download_missing, False)
         daily_signin = text("NCM_CLOUD_SYNC_DAILY_SIGNIN")
         if daily_signin is not None:
             values["daily_signin"] = parse_bool(daily_signin, False)

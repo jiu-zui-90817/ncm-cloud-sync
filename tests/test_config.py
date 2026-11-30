@@ -195,3 +195,19 @@ def test_metadata_fill_defaults_and_overrides(tmp_path: Path) -> None:
         env={"NCM_CLOUD_SYNC_METADATA_FILL": "1"},
     )
     assert overridden.metadata_fill is True
+
+
+def test_download_missing_defaults_and_overrides(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    loaded = Config.load(write_config(tmp_path, music), env={})
+    assert loaded.download_missing is False
+
+    enabled = Config.load(write_config(tmp_path, music, "download_missing: true\n"), env={})
+    assert enabled.download_missing is True
+
+    overridden = Config.load(
+        write_config(tmp_path, music, "download_missing: false\n"),
+        env={"NCM_CLOUD_SYNC_DOWNLOAD_MISSING": "1"},
+    )
+    assert overridden.download_missing is True

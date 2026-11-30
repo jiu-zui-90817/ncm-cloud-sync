@@ -459,6 +459,7 @@
     el("moveTarget").value = settings.move_target || "";
     el("checkMissing").checked = settings.check_missing !== false;
     el("metadataFill").checked = settings.metadata_fill !== false;
+    el("downloadMissing").checked = settings.download_missing === true;
     el("dailySignin").checked = settings.daily_signin === true;
     el("signinWindowStart").value = settings.signin_window_start || "08:00";
     el("signinWindowEnd").value = settings.signin_window_end || "23:00";
@@ -502,6 +503,10 @@
       }
       if (stats.metadata_checked) {
         text += " · 元信息 " + (stats.metadata_filled || 0) + "/" + stats.metadata_checked;
+      }
+      if (stats.downloaded || stats.download_failed) {
+        text += " · 下载 " + (stats.downloaded || 0) +
+          (stats.download_failed ? "（失败 " + stats.download_failed + "）" : "");
       }
       var filtered = stats.filtered || ((stats.scan_unsupported || 0) +
         (stats.scan_excluded || 0) + (stats.scan_unreadable || 0));
@@ -1273,6 +1278,8 @@
     moved_after_sync: "已移动本地",
     post_action_failed: "同步后处理失败",
     metadata_filled: "元信息补全",
+    downloaded: "云端下载",
+    download_failed: "下载失败",
     deferred: "待续",
     to_upload: "待上传",
     cloud_only: "云端独有",
@@ -1329,6 +1336,10 @@
       " · 失败 " + (stats.failed || 0) +
       (stats.metadata_checked
         ? " · 元信息 " + (stats.metadata_filled || 0) + "/" + stats.metadata_checked
+        : "") +
+      (stats.downloaded || stats.download_failed
+        ? " · 下载 " + (stats.downloaded || 0) +
+          (stats.download_failed ? "（失败 " + stats.download_failed + "）" : "")
         : "");
   }
 
@@ -1628,6 +1639,7 @@
       move_target: el("moveTarget").value.trim(),
       check_missing: el("checkMissing").checked,
       metadata_fill: el("metadataFill").checked,
+      download_missing: el("downloadMissing").checked,
       daily_signin: el("dailySignin").checked,
       signin_window_start: el("signinWindowStart").value || "08:00",
       signin_window_end: el("signinWindowEnd").value || "23:00",

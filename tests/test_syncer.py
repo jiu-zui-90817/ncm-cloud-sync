@@ -10,7 +10,7 @@ import pytest
 
 from ncm_cloud_sync.client import UploadResult
 from ncm_cloud_sync.config import Config
-from ncm_cloud_sync.errors import NosUnavailableError, RateLimitError, UploadError
+from ncm_cloud_sync.errors import ApiError, NosUnavailableError, RateLimitError, UploadError
 from ncm_cloud_sync.metadata import read_tags
 from ncm_cloud_sync.signin import SIGNIN_TARGET, SIGNIN_TARGET_WINDOW
 from ncm_cloud_sync.state import StateStore
@@ -27,6 +27,8 @@ class FakeClient:
         cloud_error=None,
         capacity=None,
         search=None,
+        download_payload: bytes = b"",
+        download_info_error=None,
     ) -> None:
         self.outcomes = outcomes or {}
         self.cloud = cloud or {}
@@ -38,6 +40,10 @@ class FakeClient:
         self.signin_calls = 0
         self.search = search or []
         self.search_queries: list[str] = []
+        self.download_payload = download_payload
+        self.download_info_error = download_info_error
+        self.download_info_calls: list[int] = []
+        self.download_calls: list[str] = []
 
     def search_songs(self, keyword: str, limit: int = 10) -> list[dict]:
         self.search_queries.append(keyword)
@@ -59,6 +65,26 @@ class FakeClient:
 
     def cloud_song_index(self) -> dict[str, dict]:
         return dict(self.cloud_index)
+
+    def song_download_info(self, song_id, level="standard") -> dict:
+        self.download_info_calls.append(song_id)
+        if self.download_info_error is not None:
+            raise self.download_info_error
+        return {
+            "url": f"https://cdn.example.test/{song_id}.mp3",
+            "type": "mp3",
+            "size": len(self.download_payload),
+            "md5": "",
+            "br": 128000,
+            "level": level,
+        }
+
+    def download_file(self, url, target) -> int:
+        self.download_calls.append(url)
+        target = Path(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(self.download_payload)
+        return len(self.download_payload)
 
     def upload(self, path, *, md5=None):
         self.calls.append(Path(path).name)
@@ -860,3 +886,72 @@ def test_upload_continues_when_metadata_has_no_match(tmp_path: Path) -> None:
     assert stats.metadata_not_found == 1
     assert client.search_queries == ["未知歌曲"]
     assert read_tags(path) == {"title": "", "artist": "", "album": ""}
+
+
+def test_download_missing_downloads_cloud_only_song(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    payload = b"cloud-song-bytes"
+    md5 = hashlib.md5(payload).hexdigest()
+    config = make_config(tmp_path, music)
+    config.download_missing = True
+    client = FakeClient(
+        cloud_index={
+            md5: {
+                "song_id": 7,
+                "name": "晴天",
+                "artist": "周杰伦",
+                "album": "叶惠美",
+            }
+        },
+        download_payload=payload,
+    )
+    with StateStore(config.db_path) as state:
+        stats = Syncer(config, client, state).run_once()
+        target = music / "周杰伦 - 晴天.mp3"
+        assert target.read_bytes() == payload
+        assert state.get(target).status == "uploaded"
+
+    assert stats.downloaded == 1
+    assert stats.download_failed == 0
+    assert stats.bytes_downloaded == len(payload)
+    assert client.download_info_calls == [7]
+    assert "下载云端 1 首" in stats.summary()
+
+
+def test_download_missing_failure_is_counted_without_crashing(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    payload = b"cloud-song-bytes"
+    md5 = hashlib.md5(payload).hexdigest()
+    config = make_config(tmp_path, music)
+    config.download_missing = True
+    client = FakeClient(
+        cloud_index={md5: {"song_id": 7, "name": "晴天", "artist": "周杰伦"}},
+        download_payload=payload,
+        download_info_error=ApiError("没有播放权限"),
+    )
+    with StateStore(config.db_path) as state:
+        stats = Syncer(config, client, state).run_once()
+
+    assert stats.downloaded == 0
+    assert stats.download_failed == 1
+    assert list(music.iterdir()) == []
+
+
+def test_download_missing_rejects_md5_mismatch(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    expected = hashlib.md5(b"expected-bytes").hexdigest()
+    config = make_config(tmp_path, music)
+    config.download_missing = True
+    client = FakeClient(
+        cloud_index={expected: {"song_id": 7, "name": "晴天", "artist": "周杰伦"}},
+        download_payload=b"corrupted-bytes",
+    )
+    with StateStore(config.db_path) as state:
+        stats = Syncer(config, client, state).run_once()
+
+    assert stats.downloaded == 0
+    assert stats.download_failed == 1
+    assert list(music.iterdir()) == []
