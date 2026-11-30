@@ -516,8 +516,9 @@
       if (stats.metadata_checked) {
         text += " · 元信息 " + (stats.metadata_filled || 0) + "/" + stats.metadata_checked;
       }
-      if (stats.downloaded || stats.download_failed) {
+      if (stats.downloaded || stats.download_failed || stats.download_skipped) {
         text += " · 下载 " + (stats.downloaded || 0) +
+          (stats.download_skipped ? "（已存在 " + stats.download_skipped + "）" : "") +
           (stats.download_failed ? "（失败 " + stats.download_failed + "）" : "");
       }
       var filtered = stats.filtered || ((stats.scan_unsupported || 0) +
@@ -1291,6 +1292,7 @@
     post_action_failed: "同步后处理失败",
     metadata_filled: "元信息补全",
     downloaded: "云端下载",
+    download_skipped: "下载跳过",
     download_failed: "下载失败",
     deferred: "待续",
     to_upload: "待上传",
@@ -1349,8 +1351,9 @@
       (stats.metadata_checked
         ? " · 元信息 " + (stats.metadata_filled || 0) + "/" + stats.metadata_checked
         : "") +
-      (stats.downloaded || stats.download_failed
+      (stats.downloaded || stats.download_failed || stats.download_skipped
         ? " · 下载 " + (stats.downloaded || 0) +
+          (stats.download_skipped ? "（已存在 " + stats.download_skipped + "）" : "") +
           (stats.download_failed ? "（失败 " + stats.download_failed + "）" : "")
         : "");
   }

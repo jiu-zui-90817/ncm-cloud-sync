@@ -144,21 +144,24 @@ class Config:
 
     @property
     def scan_exclude_dirs(self) -> tuple[Path, ...]:
-        """扫描时真正跳过的目录：用户排除目录 + 音乐目录内的归档目录。"""
+        """扫描时真正跳过的目录：用户排除目录、音乐目录内的归档和下载目录。"""
         result = list(self.exclude_dirs)
-        target = self.move_target
-        if self.post_sync_action != "move" or target is None:
-            return tuple(result)
-        if any(target == root for root in self.music_dirs):
-            return tuple(result)
-        for root in self.music_dirs:
-            try:
-                target.relative_to(root)
-            except ValueError:
+        targets: list[Path] = []
+        if self.post_sync_action == "move" and self.move_target is not None:
+            targets.append(self.move_target)
+        if self.download_missing and self.download_dir is not None:
+            targets.append(self.download_dir)
+        for target in targets:
+            if any(target == root for root in self.music_dirs):
                 continue
-            if target not in result:
-                result.append(target)
-            break
+            for root in self.music_dirs:
+                try:
+                    target.relative_to(root)
+                except ValueError:
+                    continue
+                if target not in result:
+                    result.append(target)
+                break
         return tuple(result)
 
     def ensure_data_dir(self) -> None:

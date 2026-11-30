@@ -72,6 +72,7 @@ class SyncStats:
     metadata_not_found: int = 0
     metadata_failed: int = 0
     downloaded: int = 0
+    download_skipped: int = 0
     download_failed: int = 0
     bytes_uploaded: int = 0
     bytes_downloaded: int = 0
@@ -166,6 +167,11 @@ class SyncStats:
                 else ""
             )
             + (
+                f"，下载跳过已存在 {self.download_skipped} 首"
+                if self.download_skipped
+                else ""
+            )
+            + (
                 f"，下载云端 {self.downloaded} 首"
                 + (f"（失败 {self.download_failed}）" if self.download_failed else "")
                 if self.downloaded or self.download_failed
@@ -217,6 +223,7 @@ class Syncer:
         self._cloud_md5: dict[str, int] = {}
         self._cloud_info: dict[str, dict[str, Any]] = {}
         self._local_md5: dict[str, str] = {}
+        self._local_paths: set[str] = set()
         self._items: list[dict[str, Any]] = []
         self.mode = "scan" if scan_only else "sync"
 
@@ -366,16 +373,54 @@ class Syncer:
         return suffix if suffix in cls._DOWNLOAD_SUFFIXES else ".mp3"
 
     @classmethod
-    def _download_target(
-        cls, root: Path, info: dict[str, Any], suffix: str, song_id: int
-    ) -> Path:
+    def _download_base(cls, info: dict[str, Any], song_id: int) -> str:
         name = str(info.get("name") or "").strip()
         if Path(name).suffix.lower() in cls._DOWNLOAD_SUFFIXES:
             name = Path(name).stem
         artist = str(info.get("artist") or "").strip()
         base = sanitize_filename(f"{artist} - {name}" if artist and name else name)
-        if not base:
-            base = f"云盘歌曲-{song_id}"
+        return base or f"云盘歌曲-{song_id}"
+
+    @classmethod
+    def _download_existing(
+        cls,
+        root: Path,
+        base: str,
+        suffix: str | None,
+        expected_md5: str,
+        expected_size: int = 0,
+    ) -> Path | None:
+        """在下载目录里找同内容文件，兼容已经生成的 "名字 (1).ext"。"""
+        if not root.is_dir():
+            return None
+        prefix = f"{base} ("
+        for candidate in root.iterdir():
+            if not candidate.is_file():
+                continue
+            actual_suffix = candidate.suffix.lower()
+            if actual_suffix not in cls._DOWNLOAD_SUFFIXES:
+                continue
+            if suffix is not None and actual_suffix != suffix:
+                continue
+            stem = candidate.stem
+            numbered = (
+                stem.startswith(prefix)
+                and stem.endswith(")")
+                and stem[len(prefix) : -1].isdigit()
+            )
+            if stem != base and not numbered:
+                continue
+            try:
+                if expected_size and candidate.stat().st_size != expected_size:
+                    continue
+                if file_md5(candidate) == expected_md5:
+                    return candidate
+            except OSError:
+                continue
+        return None
+
+    @classmethod
+    def _download_target(cls, root: Path, base: str, suffix: str) -> Path:
         candidate = root / f"{base}{suffix}"
         if not candidate.exists():
             return candidate
@@ -400,10 +445,58 @@ class Syncer:
             return info
         return self.client.song_download_info(song_id)
 
-    def _download_missing(self, stats: SyncStats) -> None:
+    def _index_local_files(self, files: list[AudioFile]) -> None:
+        """补全被上传过滤提前跳过的文件 MD5，避免把本地已有歌曲当成云端独有。"""
+        for audio in files:
+            key = str(audio.path)
+            if key in self._local_paths:
+                continue
+            record = self.state.get(audio.path)
+            md5 = ""
+            if (
+                record is not None
+                and record.md5
+                and record.size == audio.size
+                and record.mtime_ns == audio.mtime_ns
+            ):
+                md5 = str(record.md5).lower()
+            if not md5:
+                try:
+                    md5 = file_md5(audio.path)
+                except OSError:
+                    continue
+            if md5:
+                self._local_md5.setdefault(md5, key)
+                self._local_paths.add(key)
+
+    def _mark_download_existing(
+        self, stats: SyncStats, existing: Path, md5: str, song_id: int
+    ) -> None:
+        changed = existing.stat()
+        self.state.mark_seen(existing, changed.st_size, changed.st_mtime_ns)
+        self.state.set_md5(existing, md5)
+        self.state.mark_uploaded(
+            existing,
+            song_id=song_id,
+            cloud_name=existing.name,
+        )
+        self._local_md5[md5] = str(existing)
+        self._local_paths.add(str(existing))
+        stats.download_skipped += 1
+        self._record(
+            "download_skipped",
+            path=existing,
+            name=existing.name,
+            size=changed.st_size,
+            detail=f"下载目录已有相同内容（songId={song_id}）",
+        )
+        logger.info("本地已存在相同内容，跳过下载: %s", existing)
+
+    def _download_missing(self, stats: SyncStats, files: list[AudioFile]) -> None:
         """把云端独有（本地 MD5 不存在）的歌曲下载回下载目录。"""
         if not self.config.download_missing or not self._cloud_info:
             return
+        self._index_local_files(files)
         pending = [
             (md5, info)
             for md5, info in self._cloud_info.items()
@@ -432,10 +525,22 @@ class Syncer:
                 )
                 continue
             try:
+                base = self._download_base(info, song_id)
+                expected_size = int(info.get("size") or 0)
+                existing = self._download_existing(
+                    root,
+                    base,
+                    None,
+                    md5,
+                    expected_size,
+                )
+                if existing is not None:
+                    self._mark_download_existing(stats, existing, md5, song_id)
+                    continue
                 detail = self._download_detail(song_id)
                 url = str(detail.get("url") or "")
                 suffix = self._download_extension(detail, url)
-                target = self._download_target(root, info, suffix, song_id)
+                target = self._download_target(root, base, suffix)
                 self._notify(
                     "downloading",
                     {"name": name, "song_id": song_id, "target": str(target)},
@@ -456,6 +561,7 @@ class Syncer:
                     cloud_name=target.name,
                 )
                 self._local_md5[md5] = str(target)
+                self._local_paths.add(str(target))
                 stats.downloaded += 1
                 stats.bytes_downloaded += changed.st_size
                 self._record(
@@ -559,6 +665,8 @@ class Syncer:
         started = time.monotonic()
         stats = SyncStats()
         stats.mode = self.mode
+        self._local_md5.clear()
+        self._local_paths.clear()
         if self.scan_only:
             return self._run_scan_only(started, stats)
         run_id = self.state.start_run(mode=self.mode)
@@ -722,7 +830,7 @@ class Syncer:
                 and not stats.paused
                 and (self.limit is None or stats.processed >= len(files))
             ):
-                self._download_missing(stats)
+                self._download_missing(stats, files)
             if self.config.check_missing:
                 self._check_missing(known, stats)
         except AuthError as exc:
@@ -793,6 +901,7 @@ class Syncer:
             # 不然仅扫描会一直显示待上传，而普通同步永远走 up_to_date 分支。
             if record_md5 and record_md5 in self._cloud_md5:
                 self._local_md5.setdefault(record_md5, str(audio.path))
+                self._local_paths.add(str(audio.path))
                 stats.up_to_date += 1
                 # 同步后处理只针对本次真正上传或补建的文件；已存在/未变更
                 # 的文件不能被删除或移动，否则开启 delete 会误删整个音乐库。
@@ -842,6 +951,7 @@ class Syncer:
         )
         md5 = cached or file_md5(audio.path)
         self._local_md5.setdefault(md5, str(audio.path))
+        self._local_paths.add(str(audio.path))
         if md5 != cached:
             self.state.set_md5(audio.path, md5)
 

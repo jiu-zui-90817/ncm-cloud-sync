@@ -239,3 +239,25 @@ def test_download_dir_defaults_and_overrides(tmp_path: Path) -> None:
             write_config(tmp_path, music, f"download_dir: {not_a_dir}\n"),
             env={},
         )
+
+
+def test_scan_exclude_dirs_includes_nested_download_dir(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    nested = music / "downloads"
+    nested.mkdir()
+    config = Config(
+        music_dirs=[music],
+        data_dir=tmp_path / "data",
+        download_missing=True,
+        download_dir=nested,
+    )
+    assert nested in config.scan_exclude_dirs
+
+    config.download_missing = False
+    assert nested not in config.scan_exclude_dirs
+
+    outside = tmp_path / "other-downloads"
+    config.download_missing = True
+    config.download_dir = outside
+    assert outside not in config.scan_exclude_dirs

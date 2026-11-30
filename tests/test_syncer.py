@@ -998,3 +998,69 @@ def test_download_missing_rejects_md5_mismatch(tmp_path: Path) -> None:
     assert stats.downloaded == 0
     assert stats.download_failed == 1
     assert list(music.iterdir()) == []
+
+
+def test_download_missing_skips_filtered_local_copy_without_duplicate(
+    tmp_path: Path,
+) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    payload = b"local-song-bytes"
+    md5 = hashlib.md5(payload).hexdigest()
+    original = music / "周杰伦 - 晴天.mp3"
+    original.write_bytes(payload)
+    config = make_config(tmp_path, music)
+    config.download_missing = True
+    config.upload_extensions = ("flac",)
+    client = FakeClient(
+        cloud_index={
+            md5: {
+                "song_id": 7,
+                "name": "晴天",
+                "artist": "周杰伦",
+                "size": len(payload),
+            }
+        },
+        download_payload=b"should-not-download",
+    )
+    with StateStore(config.db_path) as state:
+        stats = Syncer(config, client, state).run_once()
+
+    assert stats.downloaded == 0
+    assert stats.download_skipped == 0
+    assert original.read_bytes() == payload
+    assert sorted(path.name for path in music.iterdir()) == ["周杰伦 - 晴天.mp3"]
+    assert client.direct_info_calls == []
+    assert client.download_calls == []
+
+
+def test_download_missing_accepts_existing_numbered_copy(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    payload = b"numbered-copy-bytes"
+    md5 = hashlib.md5(payload).hexdigest()
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    numbered = downloads / "周杰伦 - 晴天 (1).mp3"
+    numbered.write_bytes(payload)
+    config = make_config(tmp_path, music)
+    config.download_missing = True
+    config.download_dir = downloads
+    client = FakeClient(
+        cloud_index={
+            md5: {
+                "song_id": 7,
+                "name": "晴天",
+                "artist": "周杰伦",
+                "size": len(payload),
+            }
+        },
+        download_payload=b"should-not-download",
+    )
+    with StateStore(config.db_path) as state:
+        stats = Syncer(config, client, state).run_once()
+
+    assert stats.downloaded == 0
+    assert stats.download_skipped == 1
+    assert sorted(path.name for path in downloads.iterdir()) == ["周杰伦 - 晴天 (1).mp3"]
+    assert client.direct_info_calls == []
