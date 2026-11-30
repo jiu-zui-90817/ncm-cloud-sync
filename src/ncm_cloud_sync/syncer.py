@@ -224,6 +224,7 @@ class Syncer:
         self._cloud_info: dict[str, dict[str, Any]] = {}
         self._local_md5: dict[str, str] = {}
         self._local_paths: set[str] = set()
+        self._local_names: set[str] = set()
         self._items: list[dict[str, Any]] = []
         self.mode = "scan" if scan_only else "sync"
 
@@ -454,10 +455,31 @@ class Syncer:
             return info
         return self.client.song_download_info(song_id)
 
+    @classmethod
+    def _name_key(cls, value: str) -> str:
+        """文件名判重键：去扩展名、忽略大小写，并去掉末尾的 " (数字)"。"""
+        name = Path(str(value)).name
+        suffix = Path(name).suffix.lower()
+        stem = Path(name).stem if suffix in cls._DOWNLOAD_SUFFIXES else name
+        if stem.endswith(")") and " (" in stem:
+            head, tail = stem.rsplit(" (", 1)
+            if tail[:-1].isdigit():
+                stem = head
+        return stem.strip().casefold()
+
+    def _index_local_names(self, root: Path) -> None:
+        """记录下载目录里已有文件名；同名即视为已存在，不按 MD5 重复下载。"""
+        if not root.is_dir():
+            return
+        for candidate in root.iterdir():
+            if candidate.is_file() and candidate.suffix.lower() in self._DOWNLOAD_SUFFIXES:
+                self._local_names.add(self._name_key(candidate.name))
+
     def _index_local_files(self, files: list[AudioFile]) -> None:
         """补全被上传过滤提前跳过的文件 MD5，避免把本地已有歌曲当成云端独有。"""
         for audio in files:
             key = str(audio.path)
+            self._local_names.add(self._name_key(audio.path.name))
             if key in self._local_paths:
                 continue
             record = self.state.get(audio.path)
@@ -502,21 +524,38 @@ class Syncer:
         logger.info("本地已存在相同内容，跳过下载: %s", existing)
 
     def _download_missing(self, stats: SyncStats, files: list[AudioFile]) -> None:
-        """把云端独有（本地 MD5 不存在）的歌曲下载回下载目录。"""
+        """把云端独有歌曲下载回下载目录。
+
+        云端条目和本地文件同名时直接视为已存在，不要求 MD5 相同：网易云
+        同一首歌的不同专辑版本会有不同字节，但文件名相同；按 MD5 判断会
+        把它们当成云端独有，反复下载出重复文件。
+        """
         if not self.config.download_missing or not self._cloud_info:
             return
         self._index_local_files(files)
-        pending = [
-            (md5, info)
-            for md5, info in self._cloud_info.items()
-            if md5 and md5 not in self._local_md5
-        ]
-        if not pending:
-            return
         root = self.config.download_dir or self.config.music_dirs[0]
         root.mkdir(parents=True, exist_ok=True)
+        self._index_local_names(root)
+        pending: list[tuple[str, dict[str, Any], str]] = []
+        for md5, info in self._cloud_info.items():
+            if not md5 or md5 in self._local_md5:
+                continue
+            song_id = int(info.get("song_id") or 0)
+            base = self._download_base(info, song_id)
+            if self._name_key(base) in self._local_names:
+                stats.download_skipped += 1
+                self._record(
+                    "download_skipped",
+                    name=base,
+                    detail="本地已有同名文件（按文件名跳过，不比较 MD5）",
+                )
+                logger.info("本地已有同名文件，跳过下载: %s", base)
+                continue
+            pending.append((md5, info, base))
+        if not pending:
+            return
         logger.info("开始下载云端独有歌曲：%d 首 -> %s", len(pending), root)
-        for md5, info in pending:
+        for md5, info, base in pending:
             if self._stopped():
                 stats.stopped = True
                 break
@@ -534,7 +573,6 @@ class Syncer:
                 )
                 continue
             try:
-                base = self._download_base(info, song_id)
                 expected_size = int(info.get("size") or 0)
                 existing = self._download_existing(
                     root,
@@ -571,6 +609,7 @@ class Syncer:
                 )
                 self._local_md5[md5] = str(target)
                 self._local_paths.add(str(target))
+                self._local_names.add(self._name_key(target.name))
                 stats.downloaded += 1
                 stats.bytes_downloaded += changed.st_size
                 self._record(
@@ -676,6 +715,7 @@ class Syncer:
         stats.mode = self.mode
         self._local_md5.clear()
         self._local_paths.clear()
+        self._local_names.clear()
         if self.scan_only:
             return self._run_scan_only(started, stats)
         run_id = self.state.start_run(mode=self.mode)

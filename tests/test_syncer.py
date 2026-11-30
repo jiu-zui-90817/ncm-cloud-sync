@@ -1066,6 +1066,52 @@ def test_download_missing_accepts_existing_numbered_copy(tmp_path: Path) -> None
     assert client.direct_info_calls == []
 
 
+def test_name_key_ignores_extension_case_and_numbered_copy() -> None:
+    assert Syncer._name_key("晴天.MP3") == "晴天"
+    assert Syncer._name_key("晴天 (2).flac") == "晴天"
+    assert Syncer._name_key("肖倾月 - 做恋人还是朋友 (12).mp3") == (
+        "肖倾月 - 做恋人还是朋友"
+    )
+
+
+def test_download_missing_skips_same_name_even_when_md5_differs(
+    tmp_path: Path,
+) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    local_payload = b"local-album-version"
+    local = music / "肖倾月 - 做恋人还是朋友.mp3"
+    local.write_bytes(local_payload)
+    cloud_payload = b"cloud-other-album-version"
+    cloud_md5 = hashlib.md5(cloud_payload).hexdigest()
+    config = make_config(tmp_path, music)
+    config.download_missing = True
+    # 让本地文件只参与下载判重，不走上传流程。
+    config.upload_extensions = ("flac",)
+    client = FakeClient(
+        cloud_index={
+            cloud_md5: {
+                "song_id": 8,
+                "name": "肖倾月 - 做恋人还是朋友.mp3",
+                "artist": "肖倾月",
+                "size": len(cloud_payload),
+            }
+        },
+        download_payload=cloud_payload,
+    )
+    with StateStore(config.db_path) as state:
+        stats = Syncer(config, client, state).run_once()
+
+    assert stats.downloaded == 0
+    assert stats.download_skipped == 1
+    assert local.read_bytes() == local_payload
+    assert sorted(path.name for path in music.iterdir()) == [
+        "肖倾月 - 做恋人还是朋友.mp3"
+    ]
+    assert client.direct_info_calls == []
+    assert client.download_calls == []
+
+
 def test_download_missing_keeps_full_cloud_filename(tmp_path: Path) -> None:
     music = tmp_path / "music"
     music.mkdir()
