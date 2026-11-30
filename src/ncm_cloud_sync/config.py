@@ -116,6 +116,7 @@ class Config:
     check_missing: bool = True
     metadata_fill: bool = True
     download_missing: bool = False
+    download_dir: Path | None = None
     daily_signin: bool = False
     signin_window_start: str = "08:00"
     signin_window_end: str = "23:00"
@@ -189,6 +190,7 @@ class Config:
             "check_missing": self.check_missing,
             "metadata_fill": self.metadata_fill,
             "download_missing": self.download_missing,
+            "download_dir": str(self.download_dir) if self.download_dir else None,
             "daily_signin": self.daily_signin,
             "signin_window_start": self.signin_window_start,
             "signin_window_end": self.signin_window_end,
@@ -259,6 +261,8 @@ class Config:
             values["metadata_fill"] = parse_bool(raw["metadata_fill"], True)
         if "download_missing" in raw:
             values["download_missing"] = parse_bool(raw["download_missing"], False)
+        if "download_dir" in raw and raw["download_dir"]:
+            values["download_dir"] = _resolve_path(raw["download_dir"], base)
         if "daily_signin" in raw:
             values["daily_signin"] = parse_bool(raw["daily_signin"], False)
         for key in ("signin_window_start", "signin_window_end"):
@@ -395,6 +399,9 @@ class Config:
         download_missing = text("NCM_CLOUD_SYNC_DOWNLOAD_MISSING")
         if download_missing is not None:
             values["download_missing"] = parse_bool(download_missing, False)
+        download_dir = text("NCM_CLOUD_SYNC_DOWNLOAD_DIR")
+        if download_dir:
+            values["download_dir"] = _resolve_path(download_dir, base)
         daily_signin = text("NCM_CLOUD_SYNC_DAILY_SIGNIN")
         if daily_signin is not None:
             values["daily_signin"] = parse_bool(daily_signin, False)
@@ -455,6 +462,11 @@ class Config:
                     raise ConfigError(
                         f"移动目录不能是音乐根目录: {self.move_target}"
                     )
+        if self.download_dir is not None:
+            if not self.download_dir.is_absolute():
+                raise ConfigError(f"下载目录必须是绝对路径: {self.download_dir}")
+            if self.download_dir.exists() and not self.download_dir.is_dir():
+                raise ConfigError(f"下载目录必须是目录: {self.download_dir}")
         for directory in self.exclude_dirs:
             if not directory.is_absolute():
                 raise ConfigError(f"排除目录必须是绝对路径: {directory}")

@@ -211,3 +211,31 @@ def test_download_missing_defaults_and_overrides(tmp_path: Path) -> None:
         env={"NCM_CLOUD_SYNC_DOWNLOAD_MISSING": "1"},
     )
     assert overridden.download_missing is True
+
+
+def test_download_dir_defaults_and_overrides(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    loaded = Config.load(write_config(tmp_path, music), env={})
+    assert loaded.download_dir is None
+
+    configured = Config.load(
+        write_config(tmp_path, music, "download_dir: downloads\n"), env={}
+    )
+    assert configured.download_dir == (tmp_path / "downloads").resolve()
+
+    custom = tmp_path / "downloads"
+    custom.mkdir()
+    overridden = Config.load(
+        write_config(tmp_path, music, "download_dir: ignored\n"),
+        env={"NCM_CLOUD_SYNC_DOWNLOAD_DIR": str(custom)},
+    )
+    assert overridden.download_dir == custom
+
+    not_a_dir = tmp_path / "not-a-dir"
+    not_a_dir.write_text("x", encoding="utf-8")
+    with pytest.raises(ConfigError, match="下载目录"):
+        Config.load(
+            write_config(tmp_path, music, f"download_dir: {not_a_dir}\n"),
+            env={},
+        )

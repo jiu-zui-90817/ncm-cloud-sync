@@ -923,6 +923,65 @@ class CloudClient:
     def cloud_md5_set(self) -> set[str]:
         return set(self.cloud_song_md5_map())
 
+    def cloud_download_info(self, song_id: int) -> dict[str, Any]:
+        """获取云盘原文件的下载地址（eapi /api/cloud/dowonload）。
+
+        这是云盘专用的直链接口，和播放地址接口不同：未匹配公开曲库、
+        或公开曲库受版权/VIP 限制时，仍可能从这里拿到云盘文件。
+        """
+        sid = _as_int(song_id, 0)
+        if sid <= 0:
+            raise ApiError("歌曲 ID 无效")
+        body = self._eapi_api(
+            "/api/cloud/dowonload", {"songId": str(sid)}, check=False
+        )
+        code = _as_int(body.get("code"), -1)
+        message = str(
+            body.get("msg") or body.get("message") or "获取云盘下载地址失败"
+        )
+        if code in AUTH_ERROR_CODES:
+            raise AuthError(
+                f"登录状态无效（code={body.get('code')}），请重新登录或更新 MUSIC_U"
+            )
+        if code in {405, 429, -460, -462}:
+            raise RateLimitError(message)
+        if code != 200:
+            raise ApiError(message)
+        data = body.get("data")
+        candidates: list[dict[str, Any]] = []
+        if isinstance(data, dict):
+            candidates.append(data)
+        elif isinstance(data, list):
+            candidates.extend(item for item in data if isinstance(item, dict))
+        candidates.append(body)
+        for item in candidates:
+            url = ""
+            for key in ("url", "downloadUrl", "playUrl"):
+                value = item.get(key)
+                if isinstance(value, str) and value.startswith("http"):
+                    url = value.strip()
+                    break
+            if not url:
+                continue
+            raw_type = (
+                str(item.get("type") or item.get("ext") or "")
+                .strip()
+                .lower()
+                .lstrip(".")
+            )
+            br = _as_int(item.get("br"), 0)
+            if br > 10000:
+                br = br // 1000
+            return {
+                "url": url,
+                "type": raw_type,
+                "size": _as_int(item.get("size"), 0),
+                "md5": "",
+                "br": br,
+                "level": "cloud",
+            }
+        raise ApiError(message)
+
     def song_download_info(self, song_id: int, level: str = "standard") -> dict[str, Any]:
         """获取云盘歌曲的播放/下载地址。
 

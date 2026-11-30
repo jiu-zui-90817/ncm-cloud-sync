@@ -110,6 +110,7 @@ def test_status_shape_and_static(tmp_path: Path) -> None:
     assert data["settings"]["check_missing"] is True
     assert data["settings"]["metadata_fill"] is True
     assert data["settings"]["download_missing"] is False
+    assert data["settings"]["download_dir"] == ""
     assert data["settings"]["daily_signin"] is False
     assert data["settings"]["signin_window_start"] == "08:00"
     assert data["settings"]["signin_window_end"] == "23:00"
@@ -187,6 +188,7 @@ def test_settings_save_updates_config(tmp_path: Path) -> None:
             "rate_limit": 2.5,
             "metadata_fill": False,
             "download_missing": True,
+            "download_dir": str(tmp_path / "downloads"),
             "signin_window_start": "09:30",
             "signin_window_end": "21:15",
             "log_level": "DEBUG",
@@ -206,11 +208,28 @@ def test_settings_save_updates_config(tmp_path: Path) -> None:
     assert app.config.metadata_fill is False
     assert saved["download_missing"] is True
     assert app.config.download_missing is True
+    assert saved["download_dir"] == str((tmp_path / "downloads").resolve())
+    assert app.config.download_dir == (tmp_path / "downloads").resolve()
     assert saved["signin_window_start"] == "09:30"
     assert saved["signin_window_end"] == "21:15"
     assert app.config.signin_window_start == "09:30"
     assert app.config.signin_window_end == "21:15"
     assert saved["log_level"] == "DEBUG"
+
+
+def test_settings_rejects_invalid_download_dir(tmp_path: Path) -> None:
+    app = make_app(tmp_path)
+    status, _, data = call(
+        app,
+        "/api/settings",
+        method="PUT",
+        body={
+            "music_dirs": [str(app.config.music_dirs[0])],
+            "download_dir": "relative/downloads",
+        },
+    )
+    assert status == "400 Bad Request"
+    assert "下载目录" in data["error"]
 
 
 def test_settings_rejects_invalid_signin_window(tmp_path: Path) -> None:
@@ -1022,6 +1041,8 @@ def test_static_assets_put_signin_in_header(tmp_path: Path) -> None:
     assert 'id="signinWindowEnd"' in html
     assert 'id="metadataFill"' in html
     assert 'id="downloadMissing"' in html
+    assert 'id="downloadDir"' in html
+    assert "下载目录" in html
     assert "下载云端独有歌曲" in html
     assert "只检查本次准备上传且缺标签的文件" in html
     assert 'id="signinNow"' not in html
@@ -1033,6 +1054,9 @@ def test_static_assets_put_signin_in_header(tmp_path: Path) -> None:
     assert 'metadata_fill: el("metadataFill").checked,' in script
     assert 'el("downloadMissing").checked = settings.download_missing === true;' in script
     assert 'download_missing: el("downloadMissing").checked,' in script
+    assert 'el("downloadDir").value = settings.download_dir || "";' in script
+    assert 'download_dir: el("downloadDir").value.trim(),' in script
+    assert "syncDownloadDirVisibility" in script
     assert "data.metadata_checked" in script
     assert "元信息 " in script
     assert 'el("signinWindowStart").value = settings.signin_window_start || "08:00";' in script

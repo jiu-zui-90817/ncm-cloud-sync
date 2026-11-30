@@ -29,6 +29,7 @@ class FakeClient:
         search=None,
         download_payload: bytes = b"",
         download_info_error=None,
+        download_direct=None,
     ) -> None:
         self.outcomes = outcomes or {}
         self.cloud = cloud or {}
@@ -42,7 +43,9 @@ class FakeClient:
         self.search_queries: list[str] = []
         self.download_payload = download_payload
         self.download_info_error = download_info_error
+        self.download_direct = download_direct
         self.download_info_calls: list[int] = []
+        self.direct_info_calls: list[int] = []
         self.download_calls: list[str] = []
 
     def search_songs(self, keyword: str, limit: int = 10) -> list[dict]:
@@ -65,6 +68,12 @@ class FakeClient:
 
     def cloud_song_index(self) -> dict[str, dict]:
         return dict(self.cloud_index)
+
+    def cloud_download_info(self, song_id) -> dict:
+        self.direct_info_calls.append(song_id)
+        if self.download_direct is None:
+            return {}
+        return dict(self.download_direct)
 
     def song_download_info(self, song_id, level="standard") -> dict:
         self.download_info_calls.append(song_id)
@@ -915,8 +924,42 @@ def test_download_missing_downloads_cloud_only_song(tmp_path: Path) -> None:
     assert stats.downloaded == 1
     assert stats.download_failed == 0
     assert stats.bytes_downloaded == len(payload)
+    assert client.direct_info_calls == [7]
     assert client.download_info_calls == [7]
     assert "下载云端 1 首" in stats.summary()
+
+
+def test_download_missing_prefers_cloud_direct_url_and_custom_dir(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    downloads = tmp_path / "downloads"
+    payload = b"cloud-direct-bytes"
+    md5 = hashlib.md5(payload).hexdigest()
+    config = make_config(tmp_path, music)
+    config.download_missing = True
+    config.download_dir = downloads
+    client = FakeClient(
+        cloud_index={md5: {"song_id": 7, "name": "晴天", "artist": "周杰伦"}},
+        download_payload=payload,
+        download_direct={
+            "url": "https://cloud.example.test/raw",
+            "type": "flac",
+            "size": len(payload),
+            "br": 999,
+            "level": "cloud",
+        },
+    )
+    with StateStore(config.db_path) as state:
+        stats = Syncer(config, client, state).run_once()
+        target = downloads / "周杰伦 - 晴天.flac"
+        assert target.read_bytes() == payload
+        assert state.get(target).status == "uploaded"
+
+    assert stats.downloaded == 1
+    assert stats.download_failed == 0
+    assert client.direct_info_calls == [7]
+    assert client.download_info_calls == []
+    assert client.download_calls == ["https://cloud.example.test/raw"]
 
 
 def test_download_missing_failure_is_counted_without_crashing(tmp_path: Path) -> None:

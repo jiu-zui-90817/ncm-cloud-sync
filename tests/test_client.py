@@ -746,6 +746,66 @@ def test_post_json_throttles_requests(monkeypatch) -> None:
     assert all(seconds > 0 for seconds in sleeps)
 
 
+def test_cloud_download_info_uses_eapi_and_parses(monkeypatch: Any) -> None:
+    client = make_client()
+    calls: list[tuple] = []
+
+    def fake_eapi(path, payload=None, *, check=True, **kwargs):
+        calls.append((path, payload, check, kwargs))
+        return {
+            "code": 200,
+            "data": {
+                "url": "https://cdn.example.test/cloud.flac",
+                "type": "flac",
+                "size": 12345,
+                "br": 320000,
+            },
+        }
+
+    monkeypatch.setattr(client, "_eapi_api", fake_eapi)
+    info = client.cloud_download_info(7)
+    assert calls == [("/api/cloud/dowonload", {"songId": "7"}, False, {})]
+    assert info["url"] == "https://cdn.example.test/cloud.flac"
+    assert info["type"] == "flac"
+    assert info["size"] == 12345
+    assert info["br"] == 320
+    assert info["level"] == "cloud"
+
+
+def test_cloud_download_info_parses_list_and_url_aliases(monkeypatch: Any) -> None:
+    client = make_client()
+
+    def fake_eapi(path, payload=None, **kwargs):
+        return {
+            "code": 200,
+            "data": [
+                {"downloadUrl": "", "ext": "mp3"},
+                {"playUrl": "https://cdn.example.test/a.mp3", "ext": ".MP3", "br": 999000},
+            ],
+        }
+
+    monkeypatch.setattr(client, "_eapi_api", fake_eapi)
+    info = client.cloud_download_info(8)
+    assert info["url"] == "https://cdn.example.test/a.mp3"
+    assert info["type"] == "mp3"
+    assert info["br"] == 999
+
+
+def test_cloud_download_info_maps_auth_and_missing_url(monkeypatch: Any) -> None:
+    client = make_client()
+    monkeypatch.setattr(
+        client, "_eapi_api", lambda *args, **kwargs: {"code": 301, "message": "未登录"}
+    )
+    with pytest.raises(AuthError, match="登录"):
+        client.cloud_download_info(7)
+
+    monkeypatch.setattr(
+        client, "_eapi_api", lambda *args, **kwargs: {"code": 200, "data": {}}
+    )
+    with pytest.raises(ApiError, match="获取云盘下载地址失败"):
+        client.cloud_download_info(7)
+
+
 def test_daily_signin_uses_cloud_shell_endpoint(monkeypatch: Any) -> None:
     client = make_client()
     calls: list[tuple[str, dict[str, Any] | None, bool]] = []

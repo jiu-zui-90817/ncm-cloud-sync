@@ -255,7 +255,12 @@
             </label>
             <label class="check-field wide">
               <input id="downloadMissing" type="checkbox">
-              <span>下载云端独有歌曲（默认关闭；开启后同步时把云盘有、本地没有的歌曲下载到第一个音乐目录，需要账号有播放权限）</span>
+              <span>下载云端独有歌曲（默认关闭；开启后同步时把云盘有、本地没有的歌曲下载回本地，需要账号有播放权限）</span>
+            </label>
+            <label class="field wide hidden" id="downloadDirField">
+              <span>下载目录</span>
+              <input id="downloadDir" type="text" spellcheck="false" placeholder="/vol1/1000/Music-Downloads">
+              <small class="muted">必须是绝对路径；留空则使用第一个音乐目录。目录不存在会自动创建。</small>
             </label>
             <label class="check-field wide">
               <input id="dailySignin" type="checkbox">

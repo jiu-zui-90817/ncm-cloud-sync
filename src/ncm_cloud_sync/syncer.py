@@ -385,8 +385,23 @@ class Syncer:
                 return candidate
         raise OSError(f"下载目录中同名文件过多: {base}{suffix}")
 
+    def _download_detail(self, song_id: int) -> dict[str, Any]:
+        """优先取云盘原文件直链，失败时回退到播放地址接口。"""
+        info: dict[str, Any] = {}
+        getter = getattr(self.client, "cloud_download_info", None)
+        if getter is not None:
+            try:
+                info = getter(song_id) or {}
+            except (AuthError, RateLimitError):
+                raise
+            except Exception as exc:
+                logger.debug("云盘直链不可用，回退播放地址: %s（%s）", song_id, exc)
+        if str(info.get("url") or ""):
+            return info
+        return self.client.song_download_info(song_id)
+
     def _download_missing(self, stats: SyncStats) -> None:
-        """把云端独有（本地 MD5 不存在）的歌曲下载回第一个音乐目录。"""
+        """把云端独有（本地 MD5 不存在）的歌曲下载回下载目录。"""
         if not self.config.download_missing or not self._cloud_info:
             return
         pending = [
@@ -396,7 +411,8 @@ class Syncer:
         ]
         if not pending:
             return
-        root = self.config.music_dirs[0]
+        root = self.config.download_dir or self.config.music_dirs[0]
+        root.mkdir(parents=True, exist_ok=True)
         logger.info("开始下载云端独有歌曲：%d 首 -> %s", len(pending), root)
         for md5, info in pending:
             if self._stopped():
@@ -416,7 +432,7 @@ class Syncer:
                 )
                 continue
             try:
-                detail = self.client.song_download_info(song_id)
+                detail = self._download_detail(song_id)
                 url = str(detail.get("url") or "")
                 suffix = self._download_extension(detail, url)
                 target = self._download_target(root, info, suffix, song_id)

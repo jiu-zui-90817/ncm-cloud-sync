@@ -2,6 +2,13 @@
 
 只记录用户可感知的变化。接口与兼容细节见 [docs/PROTOCOL.md](docs/PROTOCOL.md)，更早版本见 GitHub Releases。
 
+## 0.3.30
+
+- 新增 `download_dir`：可指定云端独有歌曲的下载目录（绝对路径）；留空仍使用第一个音乐目录，目录不存在会自动创建。设置页勾选“下载云端独有歌曲”后显示下载目录输入框。
+- 下载优先调用云盘专用直链接口 `POST /eapi/cloud/dowonload`（eapi，参数 `songId` 传云盘条目 ID），可改善未匹配公开曲库或受版权/VIP 限制的云盘文件；直链无地址时仍回退原有播放地址接口。
+- 直链响应兼容 `data` 对象、数组或顶层，读取 `url/downloadUrl/playUrl`、`type/ext`、`size`、`br`；下载仍写 `.part` 并校验 MD5，失败回退或记为下载失败。
+- 云盘里“存了文件”不等于有播放/下载授权；是否能下载仍取决于账号登录态和网易云是否返回地址，本工具不绕过版权/VIP 限制。环境变量新增 `NCM_CLOUD_SYNC_DOWNLOAD_DIR`。
+
 ## 0.3.29
 
 - 新增“下载云端独有歌曲”（`download_missing`，默认关闭）：同步时把云盘有、本地没有的歌曲下载到第一个音乐目录，用于 OpenList 等工具无法下载时的本地备份/播放。

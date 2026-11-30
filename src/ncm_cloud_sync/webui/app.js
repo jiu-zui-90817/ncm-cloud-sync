@@ -460,6 +460,8 @@
     el("checkMissing").checked = settings.check_missing !== false;
     el("metadataFill").checked = settings.metadata_fill !== false;
     el("downloadMissing").checked = settings.download_missing === true;
+    el("downloadDir").value = settings.download_dir || "";
+    syncDownloadDirVisibility();
     el("dailySignin").checked = settings.daily_signin === true;
     el("signinWindowStart").value = settings.signin_window_start || "08:00";
     el("signinWindowEnd").value = settings.signin_window_end || "23:00";
@@ -468,6 +470,16 @@
     el("notifyOn").value = settings.notify_on || "always";
     el("notifyEmpty").checked = settings.notify_empty === true;
     el("intervalLabel").textContent = formatInterval(settings.interval || status.config.interval);
+  }
+
+  function syncDownloadDirVisibility() {
+    el("downloadDirField").classList.toggle("hidden", !el("downloadMissing").checked);
+  }
+
+  function updateDownloadFields() {
+    syncDownloadDirVisibility();
+    state.settingsDirty = true;
+    el("settingsStatus").textContent = "有未保存的修改";
   }
 
   function updatePostSyncFields() {
@@ -1640,6 +1652,7 @@
       check_missing: el("checkMissing").checked,
       metadata_fill: el("metadataFill").checked,
       download_missing: el("downloadMissing").checked,
+      download_dir: el("downloadDir").value.trim(),
       daily_signin: el("dailySignin").checked,
       signin_window_start: el("signinWindowStart").value || "08:00",
       signin_window_end: el("signinWindowEnd").value || "23:00",
@@ -1791,6 +1804,7 @@
     el("refreshLogs").addEventListener("click", loadLogs);
     el("settingsForm").addEventListener("submit", saveSettings);
     el("postSyncAction").addEventListener("change", updatePostSyncFields);
+    el("downloadMissing").addEventListener("change", updateDownloadFields);
     el("headerSignin").addEventListener("click", signinNow);
     el("settingsForm").addEventListener("input", function () {
       state.settingsDirty = true;
