@@ -1641,6 +1641,7 @@
     var summary = "云盘共 " + (data.total || 0) + " 首（" + formatBytes(data.total_bytes || 0) + "）";
     summary += " · 重复 " + (data.duplicate_count || 0) + " 首（" + formatBytes(data.duplicate_bytes || 0) + "）";
     summary += " · 非VIP " + (data.non_vip_count || 0) + " 首（" + formatBytes(data.non_vip_bytes || 0) + "）";
+    summary += " · 无版权/灰色 " + (data.copyright_blocked_count || 0) + " 首（不会选中）";
     summary += " · 涉及 " + items.length + " 个条目";
     el("cloudCleanupSummary").textContent = summary;
     var list = el("cloudCleanupList");
@@ -1677,6 +1678,9 @@
       if (item.non_vip) {
         head.appendChild(cloudCleanupTag("非VIP（免费）", "to_upload"));
       }
+      if (item.copyright_blocked) {
+        head.appendChild(cloudCleanupTag("无版权/灰色（保留）", "failed"));
+      }
       row.appendChild(head);
       var meta = document.createElement("p");
       meta.className = "run-item-path";
@@ -1689,6 +1693,9 @@
       }
       if (item.duplicate_of) {
         parts.push("保留 songId " + item.duplicate_of);
+      }
+      if (item.copyright_hint) {
+        parts.push("版权提示：" + item.copyright_hint);
       }
       meta.textContent = parts.join(" · ");
       row.appendChild(meta);
@@ -1726,7 +1733,7 @@
       if (kind === "duplicate") {
         checkbox.checked = Boolean(item.exact_duplicate || item.same_name_duplicate);
       } else if (kind === "nonvip") {
-        checkbox.checked = Boolean(item.non_vip);
+        checkbox.checked = Boolean(item.non_vip) && !item.copyright_blocked;
       }
     });
   }

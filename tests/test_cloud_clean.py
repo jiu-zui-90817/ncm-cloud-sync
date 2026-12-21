@@ -30,7 +30,7 @@ class FakeCleanClient:
         return {"code": 200}
 
 
-def cloud_song(song_id, md5, name, *, artist="周杰伦", size=100, public_id=0, fee=None, st=0):
+def cloud_song(song_id, md5, name, *, artist="周杰伦", size=100, public_id=0, fee=None, st=0, no_copyright=None):
     private = {
         "songId": song_id,
         "md5": md5,
@@ -43,6 +43,8 @@ def cloud_song(song_id, md5, name, *, artist="周杰伦", size=100, public_id=0,
         item["simpleSong"]["fee"] = fee
     if st is not None:
         item["privilege"] = {"st": st}
+    if no_copyright is not None:
+        item["simpleSong"]["noCopyrightRcmd"] = no_copyright
     return item
 
 
@@ -73,7 +75,52 @@ def test_scan_cloud_classifies_duplicates_and_non_vip() -> None:
     assert by_id[12]["duplicate_of"] == 10
     assert by_id[13]["non_vip"] is False
     assert by_id[14]["non_vip"] is False
-    assert client.detail_calls == [[1]]
+    assert client.detail_calls == [[1, 2]]
+
+
+def test_scan_cloud_excludes_gray_and_copyright_hint() -> None:
+    client = FakeCleanClient(
+        [
+            cloud_song(20, "aaa", "免费可播", public_id=1, fee=0, st=0),
+            cloud_song(21, "bbb", "无版权灰色", public_id=2, fee=0, st=-200),
+            cloud_song(
+                22,
+                "ccc",
+                "其它版本可播",
+                public_id=3,
+                fee=0,
+                st=0,
+                no_copyright={"type": 1, "typeDesc": "其它版本可播", "songId": "22"},
+            ),
+            cloud_song(23, "ddd", "详情无版权", public_id=4, fee=0, st=0),
+            cloud_song(24, "eee", "详情可播", public_id=5, fee=None, st=None),
+        ],
+        details={
+            1: {"id": 1, "fee": 0, "st": 0},
+            2: {"id": 2, "fee": 0, "st": -200},
+            3: {"id": 3, "fee": 0, "st": 0},
+            4: {"id": 4, "fee": 0, "st": -200},
+            5: {"id": 5, "fee": 0, "st": 0},
+        },
+    )
+    result = scan_cloud(client)
+
+    assert set(result["non_vip_ids"]) == {20, 24}
+    assert result["copyright_blocked_count"] == 3
+    assert result["copyright_blocked_bytes"] == 300
+    by_id = {item["song_id"]: item for item in result["items"]}
+    assert by_id[20]["copyright_blocked"] is False
+    assert by_id[20]["non_vip"] is True
+    assert by_id[21]["copyright_blocked"] is True
+    assert by_id[21]["non_vip"] is False
+    assert by_id[22]["copyright_blocked"] is True
+    assert by_id[22]["non_vip"] is False
+    assert by_id[22]["copyright_hint"] == "其它版本可播"
+    assert by_id[23]["copyright_blocked"] is True
+    assert by_id[23]["non_vip"] is False
+    assert by_id[24]["copyright_blocked"] is False
+    assert by_id[24]["non_vip"] is True
+    assert client.detail_calls == [[1, 2, 3, 4, 5]]
 
 
 def test_delete_cloud_songs_marks_only_fully_removed_md5(tmp_path: Path) -> None:

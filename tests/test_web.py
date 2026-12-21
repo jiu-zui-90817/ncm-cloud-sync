@@ -1168,8 +1168,11 @@ def test_cloud_cleanup_static_assets(tmp_path: Path) -> None:
     assert 'id="cloudDelete"' in html
     assert "云盘清理" in html
     assert "非 VIP" in html
+    assert "无版权/灰色" in html
     status, _, script = call(app, "/app.js")
     assert status == "200 OK"
+    assert "无版权/灰色" in script
+    assert "copyright_blocked" in script
     assert "/api/cloud/cleanup/scan" in script
     assert "/api/cloud/cleanup/delete" in script
     assert "function scanCloudCleanup()" in script

@@ -293,13 +293,13 @@
           <div class="card-head">
             <div>
               <h2>云盘清理</h2>
-              <p class="muted">扫描云盘重复条目和非 VIP（免费可播放）歌曲，勾选后手动删除。删除会释放云盘空间；对应本地文件若未变化，后续同步不会重新上传。</p>
+              <p class="muted">扫描云盘重复条目和非 VIP（免费可播放）歌曲；无版权/灰色不可播歌曲会被标记并排除，不会被“选择非VIP”选中。勾选后手动删除；删除会释放云盘空间，对应本地文件若未变化，后续同步不会重新上传。</p>
             </div>
           </div>
           <div class="form-actions">
             <button id="cloudScan" class="btn" type="button">扫描云盘</button>
             <button id="cloudSelectDuplicates" class="btn tiny ghost" type="button">选择重复</button>
-            <button id="cloudSelectNonVip" class="btn tiny ghost" type="button">选择非VIP</button>
+            <button id="cloudSelectNonVip" class="btn tiny ghost" type="button" title="只选明确免费可播放、且没有无版权/灰色标记的歌曲">选择非VIP</button>
             <button id="cloudDelete" class="btn danger-ghost" type="button">删除选中</button>
             <span id="cloudCleanupStatus" class="status-line"></span>
           </div>

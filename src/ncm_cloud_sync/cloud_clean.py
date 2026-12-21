@@ -1,4 +1,4 @@
-"""云盘清理：识别重复条目与非 VIP（免费可播放）歌曲，并支持手动删除。"""
+"""云盘清理：识别重复条目与非 VIP（免费可播放）歌曲；无版权/灰色歌曲会被标记并排除。"""
 
 from __future__ import annotations
 
@@ -57,6 +57,21 @@ def _name_key(value: str) -> str:
     return stem.strip().casefold()
 
 
+def _copyright_hint(*sources: Any) -> str:
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        hint = source.get("noCopyrightRcmd")
+        if not isinstance(hint, dict):
+            continue
+        text = str(hint.get("typeDesc") or "").strip()
+        if text:
+            return text
+        if hint.get("songId") or _as_int(hint.get("type"), 0) > 0:
+            return "无版权"
+    return ""
+
+
 def _parse_cloud_item(song: dict[str, Any]) -> dict[str, Any] | None:
     private = song.get("privateCloud")
     detail = private if isinstance(private, dict) else song
@@ -110,8 +125,11 @@ def _parse_cloud_item(song: dict[str, Any]) -> dict[str, Any] | None:
     fee = _as_int(fee_value, -1) if fee_value is not None else None
     privilege = song.get("privilege")
     st = None
-    if isinstance(privilege, dict) and privilege.get("st") is not None:
-        st = _as_int(privilege.get("st"), 0)
+    for source in (privilege, simple, inner_song, song, detail):
+        if isinstance(source, dict) and source.get("st") is not None:
+            st = _as_int(source.get("st"), 0)
+            break
+    copyright_hint = _copyright_hint(song, detail, simple, inner_song)
     return {
         "song_id": song_id,
         "md5": md5,
@@ -122,6 +140,8 @@ def _parse_cloud_item(song: dict[str, Any]) -> dict[str, Any] | None:
         "public_id": public_id,
         "fee": fee,
         "st": st,
+        "copyright_hint": copyright_hint,
+        "copyright_blocked": False,
         "exact_duplicate": False,
         "same_name_duplicate": False,
         "duplicate_of": None,
@@ -165,11 +185,7 @@ def _group_same_name(items: list[dict[str, Any]]) -> None:
 
 
 def _load_details(client: Any, items: list[dict[str, Any]]) -> None:
-    need = [
-        item
-        for item in items
-        if item["public_id"] > 0 and (item["fee"] is None or item["st"] is None)
-    ]
+    need = [item for item in items if item["public_id"] > 0]
     if not need:
         return
     loader = getattr(client, "song_details", None)
@@ -182,14 +198,14 @@ def _load_details(client: Any, items: list[dict[str, Any]]) -> None:
         info = details.get(item["public_id"])
         if not isinstance(info, dict):
             continue
-        if item["fee"] is None and info.get("fee") is not None:
+        if info.get("fee") is not None:
             item["fee"] = _as_int(info.get("fee"), -1)
-        if item["st"] is None and info.get("st") is not None:
+        if info.get("st") is not None:
             item["st"] = _as_int(info.get("st"), 0)
 
 
 def scan_cloud(client: Any) -> dict[str, Any]:
-    """扫描云盘，返回重复条目、同名版本和免费可播放歌曲。"""
+    """扫描云盘，返回重复条目、同名版本和免费可播放歌曲；排除无版权/灰色条目。"""
     raw = client.cloud_songs()
     items = []
     for song in raw:
@@ -202,11 +218,17 @@ def scan_cloud(client: Any) -> dict[str, Any]:
     _group_same_name(items)
     _load_details(client, items)
     for item in items:
+        blocked = bool(
+            (item["st"] is not None and item["st"] < 0)
+            or item["copyright_hint"]
+        )
+        item["copyright_blocked"] = blocked
         item["non_vip"] = bool(
             item["public_id"] > 0
             and item["fee"] == 0
             and item["st"] is not None
             and item["st"] >= 0
+            and not blocked
         )
     items.sort(key=lambda item: (-item["song_id"], item["md5"]))
     duplicate_ids = [
@@ -227,6 +249,14 @@ def scan_cloud(client: Any) -> dict[str, Any]:
         "exact_duplicate_count": sum(1 for item in items if item["exact_duplicate"]),
         "same_name_duplicate_count": sum(
             1 for item in items if item["same_name_duplicate"]
+        ),
+        "copyright_blocked_count": sum(
+            1 for item in items if item["copyright_blocked"]
+        ),
+        "copyright_blocked_bytes": sum(
+            int(item["size"] or 0)
+            for item in items
+            if item["copyright_blocked"]
         ),
         "non_vip_count": len(non_vip_ids),
         "non_vip_bytes": sum(
