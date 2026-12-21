@@ -1064,3 +1064,44 @@ def test_download_file_cleans_partial_on_http_error(tmp_path: Path) -> None:
 
     assert not target.exists()
     assert not target.with_name(target.name + ".part").exists()
+
+
+def test_cloud_delete_uses_cloud_del_and_maps_errors() -> None:
+    client = make_client()
+    calls: list[tuple] = []
+
+    def fake_weapi(path, payload=None, **kwargs):
+        calls.append((path, payload, kwargs.get("check")))
+        return {"code": 200}
+
+    client._weapi = fake_weapi  # type: ignore[method-assign]
+    client.cloud_delete(9)
+    assert calls == [("/api/cloud/del", {"songIds": ["9"]}, False)]
+
+    client._weapi = lambda *a, **k: {"code": 301, "msg": "需要登录"}  # type: ignore[method-assign]
+    with pytest.raises(AuthError):
+        client.cloud_delete(9)
+    client._weapi = lambda *a, **k: {"code": 405, "msg": "操作频繁"}  # type: ignore[method-assign]
+    with pytest.raises(RateLimitError):
+        client.cloud_delete(9)
+
+
+def test_song_details_merges_privileges() -> None:
+    client = make_client()
+    calls: list[tuple] = []
+
+    def fake_weapi(path, payload=None, **kwargs):
+        calls.append((path, payload, kwargs.get("check")))
+        return {
+            "code": 200,
+            "songs": [{"id": 1, "name": "晴天", "fee": 0}],
+            "privileges": [{"id": 1, "fee": 1, "st": 0}],
+        }
+
+    client._weapi = fake_weapi  # type: ignore[method-assign]
+    result = client.song_details([1, 1, 0])
+
+    assert calls == [
+        ("/api/v3/song/detail", {"c": '[{"id":1}]'}, False)
+    ]
+    assert result[1] == {"id": 1, "name": "晴天", "fee": 1, "st": 0}

@@ -24,6 +24,7 @@ else:  # wsgiref.types 只在 Python 3.11+ 存在
 
 from . import __version__, notify
 from .client import CloudClient
+from .cloud_clean import delete_cloud_songs, scan_cloud
 from .config import Config, normalize_signin_window
 from .cookies import ensure_defaults, parse_cookie
 from .errors import ApiError, AuthError, ConfigError, UploadError, NcmSyncError
@@ -1162,6 +1163,33 @@ class WebApp:
                     cookies = dict(client.cookies)
                 self.sessions.save(cookies, profile)
                 return self._json(start_response, "200 OK", {"profile": profile})
+            if path == "/api/cloud/cleanup/scan" and method == "POST":
+                if self.sync.status().get("running"):
+                    return self._json(
+                        start_response,
+                        "409 Conflict",
+                        {"error": "同步任务正在运行，请先暂停或终止后再扫描云盘"},
+                    )
+                with self.sessions.client() as client:
+                    result = scan_cloud(client)
+                return self._json(start_response, "200 OK", result)
+            if path == "/api/cloud/cleanup/delete" and method == "POST":
+                if self.sync.status().get("running"):
+                    return self._json(
+                        start_response,
+                        "409 Conflict",
+                        {"error": "同步任务正在运行，请先暂停或终止后再删除云盘歌曲"},
+                    )
+                body = self._body(environ)
+                song_ids = body.get("song_ids")
+                if not isinstance(song_ids, list):
+                    raise ValueError("song_ids 必须是数组")
+                if len(song_ids) > 2000:
+                    raise ValueError("一次最多删除 2000 首")
+                with self.sessions.client() as client:
+                    with StateStore(self.config.db_path) as state:
+                        result = delete_cloud_songs(client, state, song_ids)
+                return self._json(start_response, "200 OK", result)
             if path == "/api/signin" and method == "POST":
                 if not self.config.daily_signin:
                     raise ValueError("请先启用每日签到并保存设置")

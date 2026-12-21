@@ -1077,6 +1077,103 @@ def test_static_page_has_cookie_login(tmp_path: Path) -> None:
     assert "forceRecheck" in html
     assert "loginDiagnosticsButton" in html
     assert "copyDiagnosticsButton" in html
+
+
+def test_cloud_cleanup_scan_and_delete(tmp_path: Path, monkeypatch: Any) -> None:
+    app = make_app(tmp_path)
+    songs = [
+        {
+            "privateCloud": {
+                "songId": 10, "md5": "aaa", "songName": "晴天",
+                "artist": [{"name": "周杰伦"}], "fileSize": 100,
+            },
+            "simpleSong": {"id": 1, "fee": 0},
+            "privilege": {"st": 0},
+        },
+        {
+            "privateCloud": {
+                "songId": 11, "md5": "aaa", "songName": "晴天",
+                "artist": [{"name": "周杰伦"}], "fileSize": 100,
+            },
+            "simpleSong": {"id": 1, "fee": 0},
+            "privilege": {"st": 0},
+        },
+        {
+            "privateCloud": {
+                "songId": 12, "md5": "bbb", "songName": "稻香",
+                "artist": [{"name": "周杰伦"}], "fileSize": 200,
+            },
+            "simpleSong": {"id": 2, "fee": 1},
+            "privilege": {"st": 0},
+        },
+    ]
+    local = tmp_path / "a.mp3"
+    with StateStore(app.config.db_path) as state:
+        state.mark_seen(local, 10, 20)
+        state.set_md5(local, "aaa")
+        state.mark_uploaded(local, song_id=10, cloud_name=local.name)
+
+    class FakeCleanupClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return False
+
+        def cloud_songs(self):
+            return list(songs)
+
+        def song_details(self, ids):
+            return {}
+
+        def cloud_delete(self, song_id):
+            songs[:] = [
+                item for item in songs
+                if item["privateCloud"]["songId"] != song_id
+            ]
+            return {"code": 200}
+
+    monkeypatch.setattr(app.sessions, "client", lambda: FakeCleanupClient())
+    status, _, data = call(app, "/api/cloud/cleanup/scan", method="POST")
+    assert status == "200 OK"
+    assert data["total"] == 3
+    assert data["duplicate_count"] == 1
+    assert data["non_vip_count"] == 2
+    assert set(data["non_vip_ids"]) == {10, 11}
+
+    status, _, data = call(
+        app,
+        "/api/cloud/cleanup/delete",
+        method="POST",
+        body={"song_ids": [10, 11]},
+    )
+    assert status == "200 OK"
+    assert data["deleted_count"] == 2
+    assert data["marked_local"] == 1
+    with StateStore(app.config.db_path) as state:
+        assert state.get(local).status == "cloud_skipped"
+
+    status, _, data = call(
+        app, "/api/cloud/cleanup/delete", method="POST", body={"song_ids": "10"}
+    )
+    assert status == "400 Bad Request"
+    assert "song_ids" in data["error"]
+
+
+def test_cloud_cleanup_static_assets(tmp_path: Path) -> None:
+    app = make_app(tmp_path)
+    status, _, html = call(app, "/")
+    assert status == "200 OK"
+    assert 'id="cloudScan"' in html
+    assert 'id="cloudDelete"' in html
+    assert "云盘清理" in html
+    assert "非 VIP" in html
+    status, _, script = call(app, "/app.js")
+    assert status == "200 OK"
+    assert "/api/cloud/cleanup/scan" in script
+    assert "/api/cloud/cleanup/delete" in script
+    assert "function scanCloudCleanup()" in script
+    assert 'el("cloudDelete").addEventListener("click", deleteCloudCleanup);' in script
     assert "statProblems" in html
     assert "statProblemBreakdown" in html
     assert "fileDetailModal" in html

@@ -923,6 +923,96 @@ class CloudClient:
     def cloud_md5_set(self) -> set[str]:
         return set(self.cloud_song_md5_map())
 
+    def cloud_delete(self, song_id: int) -> dict[str, Any]:
+        """删除一首云盘歌曲（按云盘条目 songId）。"""
+        sid = _as_int(song_id, 0)
+        if sid <= 0:
+            raise ApiError("歌曲 ID 无效")
+        url = BASE_URL + "/weapi/cloud/del"
+        body = self._weapi(
+            "/api/cloud/del", {"songIds": [str(sid)]}, check=False
+        )
+        code = _as_int(body.get("code"), -1)
+        if code in AUTH_ERROR_CODES:
+            raise AuthError("登录状态无效，请重新登录或更新 MUSIC_U")
+        if code in {405, 429}:
+            raise RateLimitError(
+                str(body.get("msg") or body.get("message") or "操作频繁"),
+                code=code,
+                url=url,
+            )
+        if code != 200:
+            raise ApiError(
+                str(body.get("msg") or body.get("message") or "删除云盘歌曲失败"),
+                code=code,
+                url=url,
+            )
+        return body
+
+    def song_details(self, song_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """批量读取公开曲库歌曲详情，返回 fee/st 等权限字段。"""
+        ids: list[int] = []
+        seen: set[int] = set()
+        for raw in song_ids or []:
+            sid = _as_int(raw, 0)
+            if sid > 0 and sid not in seen:
+                seen.add(sid)
+                ids.append(sid)
+        result: dict[int, dict[str, Any]] = {}
+        url = BASE_URL + "/weapi/v3/song/detail"
+        for start in range(0, len(ids), 200):
+            batch = ids[start : start + 200]
+            body = self._weapi(
+                "/api/v3/song/detail",
+                {"c": json.dumps([{"id": sid} for sid in batch], separators=(",", ":"))},
+                check=False,
+            )
+            code = _as_int(body.get("code"), -1)
+            if code in AUTH_ERROR_CODES:
+                raise AuthError("登录状态无效，请重新登录或更新 MUSIC_U")
+            if code in {405, 429}:
+                raise RateLimitError(
+                    str(body.get("msg") or body.get("message") or "操作频繁"),
+                    code=code,
+                    url=url,
+                )
+            if code != 200:
+                raise ApiError(
+                    str(body.get("msg") or body.get("message") or "读取歌曲详情失败"),
+                    code=code,
+                    url=url,
+                )
+            privileges = body.get("privileges") or []
+            privilege_by_id: dict[int, dict[str, Any]] = {}
+            if isinstance(privileges, list):
+                for item in privileges:
+                    if not isinstance(item, dict):
+                        continue
+                    sid = _as_int(item.get("id"), 0)
+                    if sid > 0:
+                        privilege_by_id[sid] = item
+            songs = body.get("songs") or []
+            if not isinstance(songs, list):
+                continue
+            for song in songs:
+                if not isinstance(song, dict):
+                    continue
+                sid = _as_int(song.get("id"), 0)
+                if sid <= 0:
+                    continue
+                privilege = privilege_by_id.get(sid, {})
+                fee_value = privilege.get("fee", song.get("fee"))
+                st_value = privilege.get("st")
+                fee = _as_int(fee_value, -1) if fee_value is not None else None
+                st = _as_int(st_value, 0) if st_value is not None else None
+                result[sid] = {
+                    "id": sid,
+                    "name": str(song.get("name") or ""),
+                    "fee": fee,
+                    "st": st,
+                }
+        return result
+
     def cloud_download_info(self, song_id: int) -> dict[str, Any]:
         """获取云盘原文件的下载地址（eapi /api/cloud/dowonload）。
 

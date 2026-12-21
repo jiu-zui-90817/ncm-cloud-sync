@@ -21,6 +21,7 @@
     capacityLoaded: false,
     capacityLoading: false,
     signinBusy: false,
+    cloudCleanup: { items: [], scanning: false, deleting: false },
     runDetail: { runId: null, kind: "all", items: [], total: 0, offset: 0, limit: 200, loading: false, run: null, counts: {} },
     fileDetail: { kind: null, items: [], total: 0, loading: false, source: null, finishedAt: null, counts: {} }
   };
@@ -1634,6 +1635,141 @@
     syncAction("/api/sync/resume", "同步任务已继续");
   }
 
+  function renderCloudCleanup(data) {
+    state.cloudCleanup.items = data.items || [];
+    var items = state.cloudCleanup.items;
+    var summary = "云盘共 " + (data.total || 0) + " 首（" + formatBytes(data.total_bytes || 0) + "）";
+    summary += " · 重复 " + (data.duplicate_count || 0) + " 首（" + formatBytes(data.duplicate_bytes || 0) + "）";
+    summary += " · 非VIP " + (data.non_vip_count || 0) + " 首（" + formatBytes(data.non_vip_bytes || 0) + "）";
+    summary += " · 涉及 " + items.length + " 个条目";
+    el("cloudCleanupSummary").textContent = summary;
+    var list = el("cloudCleanupList");
+    list.textContent = "";
+    if (!items.length) {
+      var empty = document.createElement("div");
+      empty.className = "run-empty";
+      empty.textContent = "没有可清理的云盘条目";
+      list.appendChild(empty);
+      return;
+    }
+    items.forEach(function (item, index) {
+      var row = document.createElement("div");
+      row.className = "run-item";
+      var head = document.createElement("div");
+      head.className = "run-item-head";
+      var label = document.createElement("label");
+      label.className = "check-field";
+      var checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "cloud-cleanup-check";
+      checkbox.setAttribute("data-index", String(index));
+      label.appendChild(checkbox);
+      var title = document.createElement("strong");
+      title.textContent = item.name || ("歌曲 " + item.song_id);
+      label.appendChild(title);
+      head.appendChild(label);
+      if (item.exact_duplicate) {
+        head.appendChild(cloudCleanupTag("重复（同内容）", "skipped_remote"));
+      }
+      if (item.same_name_duplicate) {
+        head.appendChild(cloudCleanupTag("同名版本", "cloud_only"));
+      }
+      if (item.non_vip) {
+        head.appendChild(cloudCleanupTag("非VIP（免费）", "to_upload"));
+      }
+      row.appendChild(head);
+      var meta = document.createElement("p");
+      meta.className = "run-item-path";
+      var parts = [formatBytes(item.size || 0), "songId " + item.song_id];
+      if (item.artist) {
+        parts.push(item.artist);
+      }
+      if (item.album) {
+        parts.push(item.album);
+      }
+      if (item.duplicate_of) {
+        parts.push("保留 songId " + item.duplicate_of);
+      }
+      meta.textContent = parts.join(" · ");
+      row.appendChild(meta);
+      list.appendChild(row);
+    });
+  }
+
+  function cloudCleanupTag(text, kind) {
+    var tag = document.createElement("span");
+    tag.className = "run-item-kind kind-" + kind;
+    tag.textContent = text;
+    return tag;
+  }
+
+  function scanCloudCleanup() {
+    if (state.cloudCleanup.scanning) {
+      return;
+    }
+    state.cloudCleanup.scanning = true;
+    el("cloudCleanupStatus").textContent = "正在扫描云盘…";
+    api("/api/cloud/cleanup/scan", { method: "POST" }).then(function (data) {
+      renderCloudCleanup(data);
+      el("cloudCleanupStatus").textContent = "扫描完成，勾选要删除的条目后点“删除选中”";
+    }).catch(function (error) {
+      el("cloudCleanupStatus").textContent = error.message;
+      showToast(error.message, true);
+    }).then(function () {
+      state.cloudCleanup.scanning = false;
+    });
+  }
+
+  function selectCloudCleanup(kind) {
+    Array.prototype.forEach.call(document.querySelectorAll(".cloud-cleanup-check"), function (checkbox) {
+      var item = state.cloudCleanup.items[Number(checkbox.getAttribute("data-index"))] || {};
+      if (kind === "duplicate") {
+        checkbox.checked = Boolean(item.exact_duplicate || item.same_name_duplicate);
+      } else if (kind === "nonvip") {
+        checkbox.checked = Boolean(item.non_vip);
+      }
+    });
+  }
+
+  function deleteCloudCleanup() {
+    if (state.cloudCleanup.deleting) {
+      return;
+    }
+    var ids = [];
+    Array.prototype.forEach.call(document.querySelectorAll(".cloud-cleanup-check:checked"), function (checkbox) {
+      var item = state.cloudCleanup.items[Number(checkbox.getAttribute("data-index"))] || {};
+      if (item.song_id) {
+        ids.push(item.song_id);
+      }
+    });
+    if (!ids.length) {
+      showToast("请先勾选要删除的云盘歌曲", true);
+      return;
+    }
+    if (!window.confirm("确定从网易云云盘删除选中的 " + ids.length + " 首歌曲？此操作会释放云盘空间，无法在本地恢复云端条目。")) {
+      return;
+    }
+    state.cloudCleanup.deleting = true;
+    el("cloudCleanupStatus").textContent = "正在删除 " + ids.length + " 首…";
+    api("/api/cloud/cleanup/delete", { method: "POST", body: { song_ids: ids } }).then(function (result) {
+      var text = "已删除 " + (result.deleted_count || 0) + " 首";
+      if (result.failed_count) {
+        text += "，失败 " + result.failed_count + " 首";
+      }
+      if (result.marked_local) {
+        text += "，已标记本地 " + result.marked_local + " 条不再自动上传";
+      }
+      el("cloudCleanupStatus").textContent = text;
+      showToast(text);
+      return scanCloudCleanup();
+    }).catch(function (error) {
+      el("cloudCleanupStatus").textContent = error.message;
+      showToast(error.message, true);
+    }).then(function () {
+      state.cloudCleanup.deleting = false;
+    });
+  }
+
   function saveSettings(event) {
     if (event) {
       event.preventDefault();
@@ -1801,6 +1937,10 @@
     el("pauseButton").addEventListener("click", pauseSync);
     el("stopButton").addEventListener("click", stopSync);
     el("resumeButton").addEventListener("click", resumeSync);
+    el("cloudScan").addEventListener("click", scanCloudCleanup);
+    el("cloudSelectDuplicates").addEventListener("click", function () { selectCloudCleanup("duplicate"); });
+    el("cloudSelectNonVip").addEventListener("click", function () { selectCloudCleanup("nonvip"); });
+    el("cloudDelete").addEventListener("click", deleteCloudCleanup);
     el("refreshButton").addEventListener("click", function () { loadStatus(false); });
     el("logoutButton").addEventListener("click", logout);
     el("refreshAccount").addEventListener("click", refreshAccount);

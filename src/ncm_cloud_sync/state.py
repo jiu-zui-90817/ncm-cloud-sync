@@ -462,6 +462,23 @@ class StateStore:
         )
         self.conn.commit()
 
+    def mark_cloud_skipped_by_md5(self, md5: str, reason: str = "云盘清理删除") -> int:
+        """用户主动清理云盘后，让对应本地文件不再被自动上传。"""
+        key = str(md5 or "").strip().lower()
+        if not key:
+            return 0
+        cursor = self.conn.execute(
+            """
+            UPDATE files SET status = 'cloud_skipped', last_error = ?, updated_at = ?
+            WHERE md5 = ? AND status IN
+                ('pending', 'uploading', 'failed', 'missing', 'uploaded',
+                 'skipped_local', 'skipped_remote', 'ignored')
+            """,
+            (reason[:2000], utc_now(), key),
+        )
+        self.conn.commit()
+        return cursor.rowcount
+
     def reset_failed(self) -> int:
         cursor = self.conn.execute(
             "UPDATE files SET status = 'pending', updated_at = ? WHERE status = 'failed'",

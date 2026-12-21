@@ -1173,3 +1173,27 @@ def test_download_missing_scans_nested_download_dir_and_skips_local_copy(
     ]
     assert client.direct_info_calls == []
     assert client.download_calls == []
+
+
+def test_cloud_skipped_local_file_is_not_reuploaded(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    path = music / "a.mp3"
+    payload = b"skipped-by-cloud-cleanup"
+    path.write_bytes(payload)
+    changed = path.stat()
+    md5 = hashlib.md5(payload).hexdigest()
+    config = make_config(tmp_path, music)
+    config.check_missing = False
+    client = FakeClient()
+    with StateStore(config.db_path) as state:
+        state.mark_seen(path, changed.st_size, changed.st_mtime_ns)
+        state.set_md5(path, md5)
+        state.mark_uploaded(path, song_id=1, cloud_name=path.name)
+        state.mark_cloud_skipped_by_md5(md5)
+        stats = Syncer(config, client, state).run_once()
+        assert state.get(path).status == "cloud_skipped"
+
+    assert stats.uploaded == 0
+    assert stats.ignored == 1
+    assert client.calls == []

@@ -943,6 +943,20 @@ class Syncer:
             and record is not None
             and record.size == audio.size
             and record.mtime_ns == audio.mtime_ns
+            and record.status == "cloud_skipped"
+        ):
+            # 用户已在云盘清理中删除这首歌；本地文件未变时不要下一轮又传回去。
+            if record_md5:
+                self._local_md5.setdefault(record_md5, str(audio.path))
+            self._local_paths.add(str(audio.path))
+            stats.ignored += 1
+            logger.info("云盘清理已跳过本地文件，不重新上传: %s", audio.path)
+            return
+        if (
+            not self.force
+            and record is not None
+            and record.size == audio.size
+            and record.mtime_ns == audio.mtime_ns
             and record.status in {"uploaded", "skipped_local"}
         ):
             # 本地记录说已上传，但云盘列表可能已经变过（删歌、换文件、重新上传）。
